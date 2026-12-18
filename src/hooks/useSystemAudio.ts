@@ -115,6 +115,9 @@ export function useSystemAudio() {
   const abortControllerRef = useRef<AbortController | null>(null);
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const isSavingRef = useRef<boolean>(false);
+  const pendingSaveRef = useRef<boolean>(false);
+  const latestConversationRef = useRef(conversation);
+  latestConversationRef.current = conversation;
   const scrollAreaRef = useRef<HTMLDivElement>(null);
 
   // Load context settings and VAD config from localStorage on mount
@@ -722,14 +725,19 @@ export function useSystemAudio() {
 
     // Debounce saves (only save 500ms after last change)
     saveTimeoutRef.current = setTimeout(async () => {
-      // Don't save if already saving (prevent concurrent saves)
+      // A save is already running: remember to save again with the latest
+      // state instead of dropping this one.
       if (isSavingRef.current) {
+        pendingSaveRef.current = true;
         return;
       }
 
+      isSavingRef.current = true;
       try {
-        isSavingRef.current = true;
-        await saveConversation(conversation);
+        do {
+          pendingSaveRef.current = false;
+          await saveConversation(latestConversationRef.current);
+        } while (pendingSaveRef.current);
       } catch (error) {
         console.error("Failed to save system audio conversation:", error);
       } finally {

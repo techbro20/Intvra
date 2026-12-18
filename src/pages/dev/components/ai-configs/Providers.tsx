@@ -1287,7 +1287,7 @@ export const Providers = ({
                       <Input
                         value={modelDraft}
                         onChange={(event) => setModelDraft(event.target.value)}
-                        placeholder="Add model code, e.g. gemini-3.5-flash"
+                        placeholder="Add model code, e.g. gemini-3.8-flash"
                         className="h-10 min-w-[220px] flex-1 rounded-xl border-cyan-200/15 bg-black/25"
                       />
                       <Button

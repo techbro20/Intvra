@@ -56,6 +56,24 @@ const features = [
   },
 ];
 
+const audiences = [
+  {
+    title: "Students & interns",
+    pain: "Your first interview doesn't have to be the one where your mind goes blank.",
+    example: "\"Tell me about yourself\" — answered with a clear, confident structure you can actually say.",
+  },
+  {
+    title: "Remote-job seekers",
+    pain: "Interview with confidence, wherever the job is.",
+    example: "\"Why do you want to work remotely?\" — turned into a strong, trust-building answer.",
+  },
+  {
+    title: "Developers",
+    pain: "Don't just get code. Get the explanation you can say out loud.",
+    example: "Snap a coding question and walk through the approach, trade-offs, and complexity step by step.",
+  },
+];
+
 const faqs = [
   {
     q: "What is a credit?",
@@ -129,16 +147,18 @@ export default async function Home() {
                 {release.version ? `New: ${release.version} for Windows` : "Now available for Windows"}
               </span>
               <h1 className="mt-6 font-display text-4xl font-bold leading-[1.1] tracking-tight sm:text-5xl lg:text-6xl">
-                Your <span className="text-gradient">invisible</span> AI interview assistant.
+                Walk into your next interview <span className="text-gradient">ready</span>.
               </h1>
               <p className="mt-6 max-w-xl text-lg text-muted">
-                Ai.Intvra listens to the interviewer and streams the perfect answer into a private overlay —
-                hands-free, in real time, and hidden from screen share.
+                Ai.Intvra is the affordable AI interview copilot for students, developers, and remote-job
+                seekers. It listens to the question and streams a ready-to-say answer in your voice —
+                hands-free, in real time, in a private overlay on Windows.
               </p>
               <div className="mt-8 flex flex-col items-center gap-4 sm:flex-row sm:items-start">
                 <DownloadButton release={release} />
                 <a
                   href="#demo"
+                  data-analytics="demo_click" data-analytics-location="hero"
                   className="inline-flex items-center gap-2 rounded-full border border-line px-6 py-3.5 text-base font-semibold text-text transition-colors hover:border-cyan/50"
                 >
                   <svg viewBox="0 0 24 24" className="h-4 w-4" fill="currentColor" aria-hidden>
@@ -148,7 +168,12 @@ export default async function Home() {
                 </a>
               </div>
               <p className="mt-6 text-sm text-muted">
-                <span className="text-text">40 free credits</span> on sign-up · No card required
+                <span className="text-text">40 free credits</span> on sign-up — roughly 2–4 typical interviews ·
+                No card required · Set up in under a minute
+              </p>
+              <p className="mt-3 text-sm text-muted">
+                Then top up for <span className="text-text">$5</span> only when you need it, or go Pro for{" "}
+                <span className="text-text">$15/month</span>. No auto-charge.
               </p>
             </div>
 
@@ -174,6 +199,24 @@ export default async function Home() {
             sub="Ai.Intvra hears the question from your call audio and writes your reply as it's spoken."
           />
           <OverlayDemo />
+        </section>
+
+        {/* Who it's for */}
+        <section id="who" className="scroll-mt-20 px-5 py-20">
+          <SectionHeading
+            eyebrow="Who it's for"
+            title="Built for your next interview"
+            sub="Practice with it, prepare with it, and use it where real-time support is permitted."
+          />
+          <div className="mx-auto grid max-w-6xl gap-5 md:grid-cols-3">
+            {audiences.map((a) => (
+              <div key={a.title} className="rounded-2xl border border-line bg-panel/60 p-6">
+                <h3 className="font-display text-lg font-semibold">{a.title}</h3>
+                <p className="mt-2 text-sm leading-relaxed text-muted">{a.pain}</p>
+                <p className="mt-4 border-l-2 border-cyan/50 pl-3 text-sm leading-relaxed text-text/90">{a.example}</p>
+              </div>
+            ))}
+          </div>
         </section>
 
         {/* How it works */}

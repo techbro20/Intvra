@@ -4,13 +4,13 @@ function Invoke-PhantomAccessibilityText {
     [string]$ConfigJson
   )
 
-  $started = Get-Date
+  $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
   function Write-Result {
     param([hashtable]$Result)
 
     if (-not $Result.ContainsKey("durationMs")) {
-      $Result.durationMs = [int]((Get-Date) - $started).TotalMilliseconds
+      $Result.durationMs = [int]$stopwatch.ElapsedMilliseconds
     }
 
     $Result | ConvertTo-Json -Compress -Depth 6
@@ -22,6 +22,12 @@ function Invoke-PhantomAccessibilityText {
     if ($config.maxChars) {
       $maxChars = [Math]::Max(1, [Math]::Min([int]$config.maxChars, 20000))
     }
+    # Stop walking the window after this long and return what was read so far.
+    $timeBudgetMs = 6000
+    if ($config.timeBudgetMs) {
+      $timeBudgetMs = [Math]::Max(500, [Math]::Min([int]$config.timeBudgetMs, 20000))
+    }
+    $maxElements = 4000
 
     $excludeProcessIds = New-Object "System.Collections.Generic.HashSet[int]"
     if ($config.excludeProcessId) {
@@ -42,103 +48,76 @@ function Invoke-PhantomAccessibilityText {
     Add-Type -AssemblyName UIAutomationClient
     Add-Type -AssemblyName UIAutomationTypes
 
-    $nativeSource = @"
-using System;
-using System.Text;
-using System.Runtime.InteropServices;
+    $AE = [System.Windows.Automation.AutomationElement]
+    $rootElement = $AE::RootElement
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 
-public static class PhantomNativeMethods {
-  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    # Every property read below comes from this cache, so each element costs
+    # one cross-process call instead of one per property.
+    $cache = New-Object System.Windows.Automation.CacheRequest
+    $cache.Add($AE::NameProperty)
+    $cache.Add($AE::IsOffscreenProperty)
+    $cache.Add($AE::ControlTypeProperty)
+    $cache.Add($AE::ProcessIdProperty)
+    $cache.Add([System.Windows.Automation.ValuePattern]::ValueProperty)
+    $cache.Add([System.Windows.Automation.TextPattern]::Pattern)
+    $cache.TreeScope = [System.Windows.Automation.TreeScope]::Element
 
-  [DllImport("user32.dll")]
-  public static extern IntPtr GetForegroundWindow();
-
-  [DllImport("user32.dll")]
-  public static extern bool EnumWindows(EnumWindowsProc enumProc, IntPtr lParam);
-
-  [DllImport("user32.dll")]
-  public static extern bool IsWindowVisible(IntPtr hWnd);
-
-  [DllImport("user32.dll")]
-  public static extern int GetWindowThreadProcessId(IntPtr hWnd, out int processId);
-
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-  public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
-
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-  public static extern int GetWindowTextLength(IntPtr hWnd);
-}
-"@
-
-    Add-Type -TypeDefinition $nativeSource
-
-    function Get-WindowProcessId {
-      param([IntPtr]$Hwnd)
-      $processId = 0
-      [void][PhantomNativeMethods]::GetWindowThreadProcessId($Hwnd, [ref]$processId)
-      return $processId
-    }
-
-    function Get-WindowTitle {
-      param([IntPtr]$Hwnd)
-      $length = [PhantomNativeMethods]::GetWindowTextLength($Hwnd)
-      if ($length -le 0) {
-        return ""
+    function Get-Cached {
+      param($Element, $Property)
+      try {
+        $value = $Element.GetCachedPropertyValue($Property, $true)
+        if ([object]::ReferenceEquals($value, $AE::NotSupported)) { return $null }
+        return $value
+      } catch {
+        return $null
       }
-
-      $builder = New-Object System.Text.StringBuilder ($length + 1)
-      [void][PhantomNativeMethods]::GetWindowText($Hwnd, $builder, $builder.Capacity)
-      return $builder.ToString()
     }
 
     function Test-CandidateWindow {
-      param([IntPtr]$Hwnd)
-
-      if ($Hwnd -eq [IntPtr]::Zero) {
-        return $false
-      }
-      if (-not [PhantomNativeMethods]::IsWindowVisible($Hwnd)) {
-        return $false
-      }
-
-      $processId = Get-WindowProcessId $Hwnd
-      if ($processId -le 0 -or $excludeProcessIds.Contains($processId)) {
-        return $false
-      }
-
-      $title = Get-WindowTitle $Hwnd
+      param($Element)
+      if (-not $Element) { return $false }
+      $processId = [int](Get-Cached $Element $AE::ProcessIdProperty)
+      if ($processId -le 0 -or $excludeProcessIds.Contains($processId)) { return $false }
+      if (Get-Cached $Element $AE::IsOffscreenProperty) { return $false }
+      $title = [string](Get-Cached $Element $AE::NameProperty)
+      if ([string]::IsNullOrWhiteSpace($title)) { return $false }
       if (
         -not [string]::IsNullOrWhiteSpace($excludedTitleFragment) -and
         $title.IndexOf($excludedTitleFragment, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
       ) {
         return $false
       }
-      return -not [string]::IsNullOrWhiteSpace($title)
+      return $true
     }
 
     function Get-TargetWindow {
-      $foreground = [PhantomNativeMethods]::GetForegroundWindow()
-      if (Test-CandidateWindow $foreground) {
-        return $foreground
-      }
-
-      $script:targetWindow = [IntPtr]::Zero
-      $callback = [PhantomNativeMethods+EnumWindowsProc]{
-        param([IntPtr]$Hwnd, [IntPtr]$Param)
-
-        if (Test-CandidateWindow $Hwnd) {
-          $script:targetWindow = $Hwnd
-          return $false
+      # The top-level ancestor of the focused element is the foreground window.
+      try {
+        $element = $AE::FocusedElement
+        $topLevel = $null
+        while ($element -and -not $element.Equals($rootElement)) {
+          $topLevel = $element
+          $element = $walker.GetParent($element)
         }
-        return $true
+        if ($topLevel) {
+          $topLevel = $topLevel.GetUpdatedCache($cache)
+          if (Test-CandidateWindow $topLevel) { return $topLevel }
+        }
+      } catch {
       }
 
-      [void][PhantomNativeMethods]::EnumWindows($callback, [IntPtr]::Zero)
-      return $script:targetWindow
+      # Ai.Intvra itself has focus, so use the topmost other visible window.
+      $window = $walker.GetFirstChild($rootElement, $cache)
+      while ($window) {
+        if (Test-CandidateWindow $window) { return $window }
+        $window = $walker.GetNextSibling($window, $cache)
+      }
+      return $null
     }
 
     $targetWindow = Get-TargetWindow
-    if ($targetWindow -eq [IntPtr]::Zero) {
+    if (-not $targetWindow) {
       Write-Result @{
         text = "";
         windowTitle = "";
@@ -150,23 +129,14 @@ public static class PhantomNativeMethods {
       return
     }
 
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($targetWindow)
-    if (-not $root) {
-      Write-Result @{
-        text = "";
-        windowTitle = Get-WindowTitle $targetWindow;
-        processId = Get-WindowProcessId $targetWindow;
-        elementCount = 0;
-        truncated = $false;
-        error = "Windows UI Automation could not read the active window.";
-      }
-      return
-    }
+    $windowTitle = [string](Get-Cached $targetWindow $AE::NameProperty)
+    $windowProcessId = [int](Get-Cached $targetWindow $AE::ProcessIdProperty)
 
     $texts = New-Object "System.Collections.Generic.List[string]"
     $seen = New-Object "System.Collections.Generic.HashSet[string]"
     $script:charCount = 0
     $script:truncated = $false
+    $script:timedOut = $false
 
     function Add-AccessibleText {
       param([string]$Value)
@@ -199,76 +169,74 @@ public static class PhantomNativeMethods {
       $script:charCount += $clean.Length + 1
     }
 
+    $documentType = [System.Windows.Automation.ControlType]::Document
+    $editType = [System.Windows.Automation.ControlType]::Edit
+
+    # Returns $true when the element's whole text was read, so its children can be skipped.
     function Read-ElementText {
-      param([System.Windows.Automation.AutomationElement]$Element)
+      param($Element)
 
-      try {
-        if ($Element.Current.IsOffscreen) {
-          return
+      Add-AccessibleText ([string](Get-Cached $Element $AE::NameProperty))
+      Add-AccessibleText ([string](Get-Cached $Element ([System.Windows.Automation.ValuePattern]::ValueProperty)))
+
+      $controlType = Get-Cached $Element $AE::ControlTypeProperty
+      if ($controlType -eq $documentType -or $controlType -eq $editType) {
+        try {
+          $textPattern = $Element.GetCachedPattern([System.Windows.Automation.TextPattern]::Pattern)
+          if ($textPattern) {
+            $remaining = [Math]::Max(1, $maxChars - $script:charCount)
+            Add-AccessibleText $textPattern.DocumentRange.GetText($remaining)
+            return $true
+          }
+        } catch {
         }
-      } catch {
       }
-
-      try {
-        Add-AccessibleText $Element.Current.Name
-      } catch {
-      }
-
-      $valuePattern = $null
-      try {
-        if ($Element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
-          Add-AccessibleText $valuePattern.Current.Value
-        }
-      } catch {
-      }
-
-      $textPattern = $null
-      try {
-        if ($Element.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$textPattern)) {
-          $remaining = [Math]::Max(1, $maxChars - $script:charCount)
-          Add-AccessibleText $textPattern.DocumentRange.GetText($remaining)
-        }
-      } catch {
-      }
+      return $false
     }
 
-    Read-ElementText $root
-
     $elementCount = 0
-    try {
-      $elements = $root.FindAll(
-        [System.Windows.Automation.TreeScope]::Subtree,
-        [System.Windows.Automation.Condition]::TrueCondition
-      )
-      $limit = [Math]::Min($elements.Count, 1200)
-      for ($index = 0; $index -lt $limit; $index++) {
-        if ($script:truncated) {
-          break
-        }
-        $elementCount++
-        Read-ElementText $elements.Item($index)
+    $queue = New-Object "System.Collections.Generic.Queue[object]"
+    $queue.Enqueue($targetWindow)
+    while ($queue.Count -gt 0) {
+      if ($script:truncated -or $elementCount -ge $maxElements) { break }
+      if ($stopwatch.ElapsedMilliseconds -ge $timeBudgetMs) {
+        $script:timedOut = $true
+        break
       }
-    } catch {
+
+      $element = $queue.Dequeue()
+      $elementCount++
+      if (Get-Cached $element $AE::IsOffscreenProperty) { continue }
+
+      $readWhole = $false
+      try {
+        $readWhole = Read-ElementText $element
+      } catch {
+      }
+      if ($readWhole) { continue }
+
+      try {
+        $child = $walker.GetFirstChild($element, $cache)
+        while ($child) {
+          $queue.Enqueue($child)
+          $child = $walker.GetNextSibling($child, $cache)
+        }
+      } catch {
+      }
     }
 
     $joined = ($texts -join "`n").Trim()
-    if ($script:truncated -and -not $joined.EndsWith("[accessibility text truncated]")) {
+    $isPartial = $script:truncated -or $script:timedOut
+    if ($isPartial -and $joined -and -not $joined.EndsWith("[accessibility text truncated]")) {
       $joined = "$joined`n`n[accessibility text truncated]"
-    }
-
-    $title = ""
-    try {
-      $title = $root.Current.Name
-    } catch {
-      $title = Get-WindowTitle $targetWindow
     }
 
     Write-Result @{
       text = $joined;
-      windowTitle = $title;
-      processId = Get-WindowProcessId $targetWindow;
+      windowTitle = $windowTitle;
+      processId = $windowProcessId;
       elementCount = $elementCount;
-      truncated = $script:truncated;
+      truncated = $isPartial;
       error = $null;
     }
   } catch {

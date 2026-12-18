@@ -93,17 +93,17 @@ export function generateConversationId(
  *
  * @param role - The role of the message ('user', 'assistant', or 'system')
  * @param timestamp - Optional timestamp (defaults to Date.now())
- * @returns A unique message ID in the format: msg_{timestamp}_{role}
+ * @returns A unique message ID in the format: msg_{timestamp}_{role}_{random}
  *
  * Examples:
- * - msg_1696291234567_user
- * - msg_1696291234568_assistant
+ * - msg_1696291234567_user_k3j9m2
+ * - msg_1696291234568_assistant_p8x2qa
  */
 export function generateMessageId(
   role: "user" | "assistant" | "system",
   timestamp: number = Date.now()
 ): string {
-  return `msg_${timestamp}_${role}`;
+  return `msg_${timestamp}_${role}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
 /**

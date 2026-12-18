@@ -48,7 +48,7 @@ export const AI_PROVIDERS = [
   {
     id: "gemini",
     name: "Gemini",
-    defaultModel: "gemini-3.5-flash",
+    defaultModel: "gemini-3.8-flash",
     curl: `curl "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" \\
   -H "Authorization: Bearer {{API_KEY}}" \\
   -H "Content-Type: application/json" \\

@@ -7,6 +7,14 @@ const { execFileSync } = require("node:child_process");
 const TOKEN_KEY = "intvra_session_token";
 const USER_KEY = "intvra_session_user";
 const DEVICE_KEY = "intvra_device_id";
+// Server address baked into installers: set "intvra.apiUrl" in package.json before building.
+const PACKAGED_API_URL = (() => {
+  try {
+    return require("../package.json").intvra?.apiUrl || "https://api.intvra.com";
+  } catch {
+    return "https://api.intvra.com";
+  }
+})();
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 const ME_TIMEOUT_MS = 8000;
 
@@ -49,7 +57,7 @@ function createAuth({ app, shell, readSecureStorage, writeSecureStorage, encodeS
   let cachedUser = null;
 
   const apiBase = () =>
-    (process.env.INTVRA_API_URL || (app.isPackaged ? "https://api.intvra.com" : "http://127.0.0.1:8787")).replace(/\/+$/, "");
+    (process.env.INTVRA_API_URL || (app.isPackaged ? PACKAGED_API_URL : "http://127.0.0.1:8787")).replace(/\/+$/, "");
 
   // The OS machine ID survives reinstalls; the stored random ID is only a fallback.
   function getDeviceId() {
@@ -222,6 +230,24 @@ function createAuth({ app, shell, readSecureStorage, writeSecureStorage, encodeS
     return emitState(signedOutState({ loginPending: true }));
   }
 
+  /** Opens the checkout page in the browser, already signed in through a one-time link. */
+  async function openCheckout(plan) {
+    let url = `${apiBase()}/pay${plan ? `?plan=${encodeURIComponent(plan)}` : ""}`;
+    const token = getToken();
+    if (token) {
+      try {
+        const res = await fetch(`${apiBase()}/v1/billing/link`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ plan: plan || null }),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (res.ok) url = (await res.json()).url || url;
+      } catch {}
+    }
+    await shell.openExternal(url);
+  }
+
   async function logout() {
     cancelLogin();
     const token = getToken();
@@ -262,7 +288,7 @@ function createAuth({ app, shell, readSecureStorage, writeSecureStorage, encodeS
     }
   }
 
-  return { getState, refresh, startLogin, cancelLogin, logout, authorizeRequest, observeApiResponse };
+  return { getState, refresh, startLogin, cancelLogin, logout, openCheckout, authorizeRequest, observeApiResponse };
 }
 
 module.exports = { createAuth };

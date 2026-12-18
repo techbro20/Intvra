@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { getDatabase } from "./config";
 import { ChatConversation, ChatConversationSummary } from "@/types";
 import { safeLocalStorage } from "@/lib";
@@ -83,65 +84,6 @@ function validateMessage(message: any): boolean {
     return false;
   }
   return true;
-}
-
-/**
- * Create a new conversation with transaction safety
- */
-export async function createConversation(
-  conversation: ChatConversation
-): Promise<ChatConversation> {
-  if (!validateConversation(conversation)) {
-    throw new Error("Invalid conversation data");
-  }
-
-  const db = await getDatabase();
-
-  try {
-    // Insert conversation
-    await db.execute(
-      "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
-      [
-        conversation.id,
-        conversation.title,
-        conversation.createdAt || Date.now(),
-        conversation.updatedAt || Date.now(),
-      ]
-    );
-
-    // Insert all messages
-    for (const message of conversation.messages) {
-      if (!validateMessage(message)) {
-        console.warn("Skipping invalid message in conversation creation");
-        continue;
-      }
-
-      const attachedFilesJson = message.attachedFiles
-        ? JSON.stringify(message.attachedFiles)
-        : null;
-
-      await db.execute(
-        "INSERT INTO messages (id, conversation_id, role, content, timestamp, attached_files) VALUES (?, ?, ?, ?, ?, ?)",
-        [
-          message.id,
-          conversation.id,
-          message.role,
-          message.content,
-          message.timestamp,
-          attachedFilesJson,
-        ]
-      );
-    }
-
-    return conversation;
-  } catch (error) {
-    console.error("Failed to create conversation:", error);
-    // Rollback: delete conversation if message insertion failed
-    await db
-      .execute("DELETE FROM conversations WHERE id = ?", [conversation.id])
-      .catch(() => {});
-    throw error;
-  }
 }
 
 /**
@@ -280,96 +222,8 @@ export async function getConversationById(
 }
 
 /**
- * Update a conversation with transaction safety
- */
-export async function updateConversation(
-  conversation: ChatConversation
-): Promise<ChatConversation> {
-  if (!validateConversation(conversation)) {
-    throw new Error("Invalid conversation data");
-  }
-
-  const db = await getDatabase();
-
-  try {
-    // Update conversation
-    const updateResult = await db.execute(
-      "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
-      [conversation.title, conversation.updatedAt, conversation.id]
-    );
-
-    if (updateResult.rowsAffected === 0) {
-      throw new Error("Conversation not found");
-    }
-
-    // Get existing messages for backup
-    const existingMessages = await db.select<DbMessage[]>(
-      "SELECT * FROM messages WHERE conversation_id = ?",
-      [conversation.id]
-    );
-
-    // Delete existing messages
-    await db.execute("DELETE FROM messages WHERE conversation_id = ?", [
-      conversation.id,
-    ]);
-
-    // Insert updated messages
-    try {
-      for (const message of conversation.messages) {
-        if (!validateMessage(message)) {
-          console.warn("Skipping invalid message in conversation update");
-          continue;
-        }
-
-        const attachedFilesJson = message.attachedFiles
-          ? JSON.stringify(message.attachedFiles)
-          : null;
-
-        await db.execute(
-          "INSERT INTO messages (id, conversation_id, role, content, timestamp, attached_files) VALUES (?, ?, ?, ?, ?, ?)",
-          [
-            message.id,
-            conversation.id,
-            message.role,
-            message.content,
-            message.timestamp,
-            attachedFilesJson,
-          ]
-        );
-      }
-    } catch (messageError) {
-      // Rollback: restore original messages
-      console.error(
-        "Failed to insert new messages, restoring backup:",
-        messageError
-      );
-      for (const msg of existingMessages) {
-        await db
-          .execute(
-            "INSERT INTO messages (id, conversation_id, role, content, timestamp, attached_files) VALUES (?, ?, ?, ?, ?, ?)",
-            [
-              msg.id,
-              msg.conversation_id,
-              msg.role,
-              msg.content,
-              msg.timestamp,
-              msg.attached_files,
-            ]
-          )
-          .catch(() => {});
-      }
-      throw messageError;
-    }
-
-    return conversation;
-  } catch (error) {
-    console.error("Failed to update conversation:", error);
-    throw error;
-  }
-}
-
-/**
- * Save or update a conversation (upsert operation)
+ * Save or update a conversation (upsert). The main process writes the
+ * conversation and all its messages in a single transaction.
  */
 export async function saveConversation(
   conversation: ChatConversation
@@ -378,14 +232,17 @@ export async function saveConversation(
     throw new Error("Invalid conversation data");
   }
 
-  try {
-    const existing = await getConversationById(conversation.id);
+  const messages = conversation.messages.filter((message) => {
+    if (validateMessage(message)) return true;
+    console.warn("Skipping invalid message while saving conversation");
+    return false;
+  });
 
-    if (existing) {
-      return await updateConversation(conversation);
-    } else {
-      return await createConversation(conversation);
-    }
+  try {
+    await invoke("db_save_conversation", {
+      conversation: { ...conversation, messages },
+    });
+    return conversation;
   } catch (error) {
     console.error("Failed to save conversation:", error);
     throw error;

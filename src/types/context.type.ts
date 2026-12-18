@@ -31,6 +31,17 @@ export type IContextType = {
     provider: string;
     variables: Record<string, string>;
   }) => void;
+  selectedVisionProvider: {
+    provider: string;
+    variables: Record<string, string>;
+  };
+  onSetSelectedVisionProvider: ({
+    provider,
+    variables,
+  }: {
+    provider: string;
+    variables: Record<string, string>;
+  }) => void;
   screenshotConfiguration: ScreenshotConfig;
   setScreenshotConfiguration: React.Dispatch<
     React.SetStateAction<ScreenshotConfig>

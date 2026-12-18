@@ -1,9 +1,9 @@
 export const site = {
   name: "Ai.Intvra",
   url: "https://ai.intvra.com",
-  tagline: "Your invisible AI interview assistant",
+  tagline: "AI Interview Assistant for Windows — 40 Free Credits",
   description:
-    "Ai.Intvra listens to your interview call and streams the answer you should say, in a private overlay only you can see. Built for Windows.",
+    "Ai.Intvra is the affordable AI interview copilot for students, developers, and remote-job seekers. It listens to the question and streams a ready-to-say answer in a private overlay on Windows. Start with 40 free credits, no card required.",
   email: "support@intvra.com",
   repo: "https://github.com/techbro20/Intvra",
   releases: "https://github.com/techbro20/Intvra/releases",

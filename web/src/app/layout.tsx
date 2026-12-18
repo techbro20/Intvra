@@ -53,7 +53,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               {`window.dataLayer = window.dataLayer || [];
 function gtag(){dataLayer.push(arguments);}
 gtag('js', new Date());
-gtag('config', '${GA_ID}');`}
+gtag('config', '${GA_ID}');
+try{var q=new URLSearchParams(location.search);['utm_source','utm_medium','utm_campaign','utm_content'].forEach(function(k){var v=q.get(k);if(v)localStorage.setItem('intvra_'+k,v);});}catch(e){}
+document.addEventListener('click',function(ev){var el=ev.target.closest&&ev.target.closest('[data-analytics]');if(!el)return;var p={};if(el.dataset.analyticsPlan)p.plan=el.dataset.analyticsPlan;if(el.dataset.analyticsLocation)p.location=el.dataset.analyticsLocation;if(el.dataset.analyticsVersion)p.version=el.dataset.analyticsVersion;try{['utm_source','utm_medium','utm_campaign','utm_content'].forEach(function(k){var v=localStorage.getItem('intvra_'+k);if(v)p[k]=v;});}catch(e){}gtag('event',el.dataset.analytics,p);});`}
             </Script>
           </>
         )}

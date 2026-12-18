@@ -1,10 +1,10 @@
 import { useMemo } from "react";
 import { useNavigate } from "react-router-dom";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { Button, Card, CardContent, CardHeader, CardTitle } from "@/components";
 import { PageLayout } from "@/layouts";
+import { useApp } from "@/contexts";
 import { useAuth } from "@/hooks/useAuth";
-import { answersLeft, PLAN_LABELS, trialBlockedMessage } from "@/lib/cloud";
+import { answersLeft, openCheckout, PLAN_LABELS, trialBlockedMessage } from "@/lib/cloud";
 import { getShortcutsConfig } from "@/lib/storage/shortcuts.storage";
 import { ShortcutKeycaps } from "@/pages/shortcuts/components/shortcuts/ShortcutKeycaps";
 import { cn } from "@/lib/utils";
@@ -75,6 +75,12 @@ const Dashboard = () => {
   const answers = user ? answersLeft(user) : 0;
   const perAnswer = user?.creditsPerAnswer ?? 1;
   const lowCredits = !!user && !user.byok && answers <= 3;
+  const { selectedAIProvider } = useApp();
+  const needsProvider = !!user?.byok && !selectedAIProvider.provider;
+  const proUntil =
+    user?.plan === "pro" && user.planRenewsAt
+      ? new Date(user.planRenewsAt).toLocaleDateString(undefined, { day: "numeric", month: "short" })
+      : "";
 
   const quickLinks = [
     user?.byok
@@ -97,6 +103,7 @@ const Dashboard = () => {
               <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 font-medium text-primary">
                 {user?.isAdmin ? <ShieldCheckIcon className="size-3.5" /> : null}
                 {planLabel}
+                {proUntil ? <span className="font-normal opacity-80">· until {proUntil}</span> : null}
               </span>
             ) : null}
             {state?.offline ? (
@@ -148,13 +155,28 @@ const Dashboard = () => {
                 Manage providers
               </Button>
             ) : (
-              <Button size="sm" className="mt-3 w-full" onClick={() => void openUrl(user.upgradeUrl)}>
+              <Button size="sm" className="mt-3 w-full" onClick={() => void openCheckout()}>
                 {answers <= 0 ? "Get more credits" : "Upgrade"}
               </Button>
             )
           ) : null}
         </div>
       </section>
+
+      {needsProvider ? (
+        <section className="flex flex-col gap-3 rounded-xl border border-amber-400/40 bg-amber-400/10 p-4 sm:flex-row sm:items-center">
+          <KeyRoundIcon className="size-5 shrink-0 text-amber-400" />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold">Add your API key to start answering</p>
+            <p className="text-xs text-muted-foreground">
+              Your plan uses your own AI provider. Pick a provider such as Groq or OpenAI and paste your API key. It stays on this computer.
+            </p>
+          </div>
+          <Button size="sm" onClick={() => navigate("/dev-space")}>
+            Set up provider
+          </Button>
+        </section>
+      ) : null}
 
       <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
         {STEPS.map((step, index) => (

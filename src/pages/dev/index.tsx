@@ -1,5 +1,5 @@
 import { Navigate } from "react-router-dom";
-import { AIProviders, STTProviders } from "./components";
+import { AIProviders, STTProviders, VisionProvider } from "./components";
 import { useSettings } from "@/hooks";
 import { useAuth } from "@/hooks/useAuth";
 import { PageLayout } from "@/layouts";
@@ -18,6 +18,7 @@ const DevSpace = () => {
       description="Configure AI and speech providers with your own endpoint, API key, model name, headers, and response paths."
     >
       <AIProviders {...settings} />
+      <VisionProvider />
       <STTProviders {...settings} />
     </PageLayout>
   );

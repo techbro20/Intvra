@@ -11,8 +11,17 @@ import { invoke } from "@tauri-apps/api/core";
 import curl2Json from "@bany/curl-to-json";
 import { shouldUseLocalAPI } from "./local-api";
 import { CloudError, cloudErrorMessage, getAuthState } from "../cloud";
-import { getResponseSettings, RESPONSE_LENGTHS, LANGUAGES } from "@/lib";
-import { MARKDOWN_FORMATTING_INSTRUCTIONS } from "@/config/constants";
+import {
+  getResponseSettings,
+  RESPONSE_LENGTHS,
+  LANGUAGES,
+  safeLocalStorage,
+} from "@/lib";
+import {
+  MARKDOWN_FORMATTING_INSTRUCTIONS,
+  STORAGE_KEYS,
+} from "@/config/constants";
+import { AI_PROVIDERS } from "@/config/ai-providers.constants";
 import {
   getProviderApiKeyProfiles,
   ProviderApiKeyProfile,
@@ -478,7 +487,7 @@ async function* fetchCloudAIResponse(params: {
   if (trailing) yield trailing;
 }
 
-export async function* fetchAIResponse(params: {
+type FetchAIResponseParams = {
   provider: TYPE_PROVIDER | undefined;
   selectedProvider: SelectedAIProvider;
   systemPrompt?: string;
@@ -489,7 +498,113 @@ export async function* fetchAIResponse(params: {
   onFallbackActivity?: (activity: AIResponseActivity) => void;
   onResolvedRoute?: (route: AIResponseRoute | null) => void;
   onResolvedSelectedProvider?: (selectedProvider: SelectedAIProvider) => void;
-}): AsyncIterable<string> {
+};
+
+type ImageRoute = {
+  provider: TYPE_PROVIDER;
+  selectedProvider: SelectedAIProvider;
+  isVisionProvider: boolean;
+};
+
+const OCR_FALLBACK_MAX_CHARS = 8000;
+
+function acceptsImages(provider?: TYPE_PROVIDER) {
+  return Boolean(provider?.curl?.includes("{{IMAGE}}"));
+}
+
+function findAiProvider(providerId: string): TYPE_PROVIDER | undefined {
+  const builtIn = (AI_PROVIDERS as TYPE_PROVIDER[]).find(
+    (provider) => provider.id === providerId
+  );
+  if (builtIn) return builtIn;
+  try {
+    const custom = JSON.parse(
+      safeLocalStorage.getItem(STORAGE_KEYS.CUSTOM_AI_PROVIDERS) || "[]"
+    );
+    return Array.isArray(custom)
+      ? custom.find((provider: TYPE_PROVIDER) => provider?.id === providerId)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function getSelectedVisionProvider(): SelectedAIProvider | null {
+  try {
+    const parsed = JSON.parse(
+      safeLocalStorage.getItem(STORAGE_KEYS.SELECTED_VISION_PROVIDER) || "null"
+    );
+    return parsed?.provider
+      ? { provider: parsed.provider, variables: parsed.variables || {} }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+// Screenshot provider first, then the main AI provider; OCR covers the rest.
+function getImageRoutes(
+  provider: TYPE_PROVIDER | undefined,
+  selectedProvider: SelectedAIProvider
+): ImageRoute[] {
+  const routes: ImageRoute[] = [];
+  const vision = getSelectedVisionProvider();
+  const visionProvider = vision ? findAiProvider(vision.provider) : undefined;
+  if (vision && visionProvider && acceptsImages(visionProvider)) {
+    routes.push({
+      provider: visionProvider,
+      selectedProvider: vision,
+      isVisionProvider: true,
+    });
+  }
+
+  const sameAsVision =
+    vision &&
+    vision.provider === selectedProvider?.provider &&
+    (vision.variables.model || "") === (selectedProvider.variables?.model || "");
+  if (provider && selectedProvider && acceptsImages(provider) && !sameAsVision) {
+    routes.push({ provider, selectedProvider, isVisionProvider: false });
+  }
+  return routes;
+}
+
+async function buildScreenshotTextMessage(
+  userMessage: string,
+  imagesBase64: string[]
+) {
+  const texts: string[] = [];
+  for (const imageBase64 of imagesBase64) {
+    try {
+      const result = await invoke<{ text?: string }>("ocr_extract_text", {
+        imageBase64,
+        language: "eng",
+      });
+      const text = result?.text?.trim();
+      if (text) texts.push(text.slice(0, OCR_FALLBACK_MAX_CHARS));
+    } catch (error) {
+      console.warn("Screenshot OCR fallback failed:", error);
+    }
+  }
+
+  if (!texts.length) {
+    return `${userMessage}\n\n(A screenshot was attached, but the selected model can't view images and no readable text was found in it. Answer as well as you can and mention that the screenshot couldn't be read.)`;
+  }
+
+  const blocks = texts
+    .map((text, index) => {
+      const label =
+        texts.length > 1
+          ? `Text read from screenshot ${index + 1}:`
+          : "Text read from the screenshot:";
+      return `${label}\n"""\n${text}\n"""`;
+    })
+    .join("\n\n");
+  return `${userMessage}\n\n${blocks}\n\nThe screenshot image itself couldn't be sent to this model, so answer from the text above. If layout or visual details matter, say they weren't available.`;
+}
+
+export async function* fetchAIResponse(
+  params: FetchAIResponseParams
+): AsyncIterable<string> {
   try {
     const {
       provider,
@@ -500,11 +615,8 @@ export async function* fetchAIResponse(params: {
       imagesBase64 = [],
       signal,
       onFallbackActivity,
-      onResolvedRoute,
-      onResolvedSelectedProvider,
     } = params;
 
-    // Check if already aborted
     if (signal?.aborted) {
       return;
     }
@@ -523,6 +635,95 @@ export async function* fetchAIResponse(params: {
       });
       return;
     }
+
+    const request = { ...params, history, enhancedSystemPrompt };
+    if (!imagesBase64.length) {
+      yield* streamFromProvider({ ...request, imagesBase64: [] });
+      return;
+    }
+
+    for (const route of getImageRoutes(provider, selectedProvider)) {
+      let yieldedContent = false;
+      try {
+        for await (const chunk of streamFromProvider({
+          ...request,
+          provider: route.provider,
+          selectedProvider: route.selectedProvider,
+          // The screenshot provider must never replace the main AI selection.
+          onResolvedSelectedProvider: route.isVisionProvider
+            ? undefined
+            : params.onResolvedSelectedProvider,
+          strict: true,
+        })) {
+          yieldedContent = true;
+          yield chunk;
+        }
+        return;
+      } catch (error) {
+        if (yieldedContent || signal?.aborted) throw error;
+        console.warn("Image route failed, trying the next one:", error);
+        onFallbackActivity?.(
+          createActivity(
+            "switch_model",
+            `${route.provider.name || route.provider.id} couldn't take the screenshot`,
+            { model: route.selectedProvider.variables?.model }
+          )
+        );
+      }
+    }
+
+    if (signal?.aborted) return;
+    onFallbackActivity?.(
+      createActivity("switch_model", "Reading the screenshot as text")
+    );
+    const textMessage = await buildScreenshotTextMessage(
+      userMessage,
+      imagesBase64
+    );
+    if (signal?.aborted) return;
+    yield* streamFromProvider({
+      ...request,
+      userMessage: textMessage,
+      imagesBase64: [],
+    });
+  } catch (error) {
+    if (error instanceof CloudError) throw error;
+    throw new Error(
+      `Error in fetchAIResponse: ${
+        error instanceof Error ? error.message : "Unknown error"
+      }`
+    );
+  }
+}
+
+// In strict mode every failure before the first content chunk throws, so the
+// caller can try another route instead of showing the error as the answer.
+async function* streamFromProvider(
+  params: FetchAIResponseParams & {
+    history: Message[];
+    enhancedSystemPrompt: string;
+    strict?: boolean;
+  }
+): AsyncIterable<string> {
+  const {
+    provider,
+    selectedProvider,
+    history,
+    userMessage,
+    imagesBase64 = [],
+    signal,
+    onFallbackActivity,
+    onResolvedRoute,
+    onResolvedSelectedProvider,
+    enhancedSystemPrompt,
+    strict = false,
+  } = params;
+  const failure = (message: string) => {
+    if (strict) throw new Error(message);
+    return message;
+  };
+
+  {
     if (!provider) {
       throw new Error(`Provider not provided`);
     }
@@ -635,9 +836,11 @@ export async function* fetchAIResponse(params: {
           }
         )
       );
-      yield `All configured models are cooling down. Try again after ${formatRetryTime(
-        nearestCooldown.expiresAt
-      )}.`;
+      yield failure(
+        `All configured models are cooling down. Try again after ${formatRetryTime(
+          nearestCooldown.expiresAt
+        )}.`
+      );
       return;
     }
 
@@ -761,14 +964,16 @@ export async function* fetchAIResponse(params: {
         ) {
           return;
         }
-        yield `Network error during API request: ${
-          fetchError instanceof Error ? fetchError.message : "Unknown error"
-        }`;
+        yield failure(
+          `Network error during API request: ${
+            fetchError instanceof Error ? fetchError.message : "Unknown error"
+          }`
+        );
         return;
       }
 
       if (!response) {
-        yield "API request failed before a response was available.";
+        yield failure("API request failed before a response was available.");
         return;
       }
       const currentResponse = response;
@@ -871,14 +1076,18 @@ export async function* fetchAIResponse(params: {
         );
       }
 
-      yield `API request failed: ${currentResponse.status} ${currentResponse.statusText}${
-        errorText ? ` - ${errorText}` : ""
-      }`;
+      yield failure(
+        `API request failed: ${currentResponse.status} ${currentResponse.statusText}${
+          errorText ? ` - ${errorText}` : ""
+        }`
+      );
       return;
     }
 
     if (!response || !activeCandidate) {
-      yield "No API key/model fallback candidates are available. Add at least one API key and model in Providers.";
+      yield failure(
+        "No API key/model fallback candidates are available. Add at least one API key and model in Providers."
+      );
       return;
     }
 
@@ -887,22 +1096,24 @@ export async function* fetchAIResponse(params: {
       try {
         json = await response.json();
       } catch (parseError) {
-        yield `Failed to parse non-streaming response: ${
-          parseError instanceof Error ? parseError.message : "Unknown error"
-        }`;
+        yield failure(
+          `Failed to parse non-streaming response: ${
+            parseError instanceof Error ? parseError.message : "Unknown error"
+          }`
+        );
         return;
       }
       const content =
         getByPath(json, provider?.responseContentPath || "") || "";
-      yield (
-        content ||
-        "The provider returned a response, but Ai.Intvra could not extract any text. Check the response content path for this provider."
-      );
+      yield content ||
+        failure(
+          "The provider returned a response, but Ai.Intvra could not extract any text. Check the response content path for this provider."
+        );
       return;
     }
 
     if (!response.body) {
-      yield "Streaming not supported or response body missing";
+      yield failure("Streaming not supported or response body missing");
       return;
     }
 
@@ -951,9 +1162,10 @@ export async function* fetchAIResponse(params: {
         ) {
           return; // Silently return on abort
         }
-        yield `Error reading stream: ${
+        const message = `Error reading stream: ${
           readError instanceof Error ? readError.message : "Unknown error"
         }`;
+        yield yieldedContent ? message : failure(message);
         return;
       }
       const { done, value } = readResult;
@@ -985,14 +1197,9 @@ export async function* fetchAIResponse(params: {
     }
 
     if (!yieldedContent && !signal?.aborted) {
-      yield "The provider returned a streaming response, but Ai.Intvra could not extract any text. Check the response content path or turn off streaming for this provider.";
+      yield failure(
+        "The provider returned a streaming response, but Ai.Intvra could not extract any text. Check the response content path or turn off streaming for this provider."
+      );
     }
-  } catch (error) {
-    if (error instanceof CloudError) throw error;
-    throw new Error(
-      `Error in fetchAIResponse: ${
-        error instanceof Error ? error.message : "Unknown error"
-      }`
-    );
   }
 }

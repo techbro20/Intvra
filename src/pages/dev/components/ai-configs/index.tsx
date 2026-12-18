@@ -3,6 +3,8 @@ import { UseSettingsReturn } from "@/types";
 import { Providers } from "./Providers";
 import { CustomProviders } from "./CustomProvider";
 
+export { VisionProvider } from "./VisionProvider";
+
 export const AIProviders = (settings: UseSettingsReturn) => {
   return (
     <div id="ai-providers" className="space-y-4">

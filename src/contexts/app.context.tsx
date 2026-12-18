@@ -73,7 +73,9 @@ const SCREENSHOT_AUTO_DEFAULT_MIGRATION_KEY =
 const ALWAYS_ON_TOP_DEFAULT_MIGRATION_KEY =
   "phantom_always_on_top_default_enabled_migrated";
 const GEMINI_SHUT_DOWN_MODEL_MIGRATIONS: Record<string, string> = {
-  "gemini-2.0-flash": "gemini-3.5-flash",
+  "gemini-2.0-flash": "gemini-3.8-flash",
+  "gemini-2.5-flash": "gemini-3.8-flash",
+  "gemini-3.5-flash": "gemini-3.8-flash",
 };
 
 // Create the provider component
@@ -121,6 +123,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     []
   );
   const [selectedSttProvider, setSelectedSttProvider] = useState<{
+    provider: string;
+    variables: Record<string, string>;
+  }>({
+    provider: "",
+    variables: {},
+  });
+
+  // Optional provider used only for messages that carry images
+  const [selectedVisionProvider, setSelectedVisionProvider] = useState<{
     provider: string;
     variables: Record<string, string>;
   }>({
@@ -300,6 +311,23 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     );
     if (savedSelectedStt) {
       setSelectedSttProvider(JSON.parse(savedSelectedStt));
+    }
+
+    const savedSelectedVision = safeLocalStorage.getItem(
+      STORAGE_KEYS.SELECTED_VISION_PROVIDER
+    );
+    if (savedSelectedVision) {
+      try {
+        const parsed = JSON.parse(savedSelectedVision);
+        if (parsed && typeof parsed.provider === "string") {
+          setSelectedVisionProvider({
+            provider: parsed.provider,
+            variables: parsed.variables || {},
+          });
+        }
+      } catch {
+        console.warn("Failed to parse selected vision provider");
+      }
     }
 
     // Load customizable state
@@ -494,6 +522,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         e.key === STORAGE_KEYS.SELECTED_AI_PROVIDER ||
         e.key === STORAGE_KEYS.CUSTOM_SPEECH_PROVIDERS ||
         e.key === STORAGE_KEYS.SELECTED_STT_PROVIDER ||
+        e.key === STORAGE_KEYS.SELECTED_VISION_PROVIDER ||
         e.key === STORAGE_KEYS.SYSTEM_PROMPT ||
         e.key === STORAGE_KEYS.SCREENSHOT_CONFIG ||
         e.key === STORAGE_KEYS.CUSTOMIZABLE ||
@@ -506,21 +535,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     return () => window.removeEventListener("storage", handleStorageChange);
   }, []);
 
-  // Check if the current AI provider/model supports images
+  // Images always work: they go to the screenshot provider or the AI provider,
+  // and are read locally with OCR when neither accepts them.
   useEffect(() => {
-    const checkImageSupport = async () => {
-      const provider = allAiProviders.find(
-        (p) => p.id === selectedAIProvider.provider
-      );
-      if (provider) {
-        const hasImageSupport = provider.curl?.includes("{{IMAGE}}") ?? false;
-        setSupportsImages(hasImageSupport);
-      } else {
-        setSupportsImages(true);
-      }
-    };
-
-    checkImageSupport();
+    setSupportsImages(true);
   }, [localApiEnabled, selectedAIProvider.provider]);
 
   // Sync selected AI to localStorage
@@ -567,18 +585,6 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       return;
     }
 
-    // Update supportsImages immediately when provider changes
-    if (!localApiEnabled) {
-      const selectedProvider = allAiProviders.find((p) => p.id === provider);
-      if (selectedProvider) {
-        const hasImageSupport =
-          selectedProvider.curl?.includes("{{IMAGE}}") ?? false;
-        setSupportsImages(hasImageSupport);
-      } else {
-        setSupportsImages(true);
-      }
-    }
-
     setSelectedAIProvider((prev) => ({
       ...prev,
       provider,
@@ -600,6 +606,27 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
 
     setSelectedSttProvider((prev) => ({ ...prev, provider, variables }));
+  };
+
+  // An empty provider turns the screenshot provider off.
+  const onSetSelectedVisionProvider = ({
+    provider,
+    variables,
+  }: {
+    provider: string;
+    variables: Record<string, string>;
+  }) => {
+    if (provider && !allAiProviders.some((p) => p.id === provider)) {
+      console.warn(`Invalid vision provider ID: ${provider}`);
+      return;
+    }
+
+    const next = { provider, variables: provider ? variables : {} };
+    setSelectedVisionProvider(next);
+    safeLocalStorage.setItem(
+      STORAGE_KEYS.SELECTED_VISION_PROVIDER,
+      JSON.stringify(next)
+    );
   };
 
   // Toggle handlers
@@ -653,15 +680,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setLocalApiEnabledState(false);
     safeLocalStorage.setItem(STORAGE_KEYS.LOCAL_API_ENABLED, "false");
 
-    const provider = allAiProviders.find(
-      (p) => p.id === selectedAIProvider.provider
-    );
-    if (provider) {
-      const hasImageSupport = provider.curl?.includes("{{IMAGE}}") ?? false;
-      setSupportsImages(hasImageSupport);
-    } else {
-      setSupportsImages(true);
-    }
+    setSupportsImages(true);
 
     loadData();
   };
@@ -679,6 +698,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     customSttProviders,
     selectedSttProvider,
     onSetSelectedSttProvider,
+    selectedVisionProvider,
+    onSetSelectedVisionProvider,
     screenshotConfiguration,
     setScreenshotConfiguration,
     customizable,
@@ -704,6 +725,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     allSttProviders,
     customSttProviders,
     selectedSttProvider,
+    selectedVisionProvider,
     screenshotConfiguration,
     customizable,
     localApiEnabled,

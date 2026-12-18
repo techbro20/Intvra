@@ -69,6 +69,8 @@ export function onAuthChanged(listener: (state: AuthState) => void) {
 export const startLogin = () => invoke<AuthState>("auth_start_login").then((s) => (setState(s), s));
 export const cancelLogin = () => invoke<AuthState>("auth_cancel_login").then((s) => (setState(s), s));
 export const logout = () => invoke<AuthState>("auth_logout").then((s) => (setState(s), s));
+/** Opens the checkout page in the browser, signed in as the current user. */
+export const openCheckout = (plan?: string) => invoke("auth_open_checkout", { plan: plan ?? null });
 export const refreshAuth = () => invoke<AuthState>("auth_refresh").then((s) => (setState(s), s));
 
 export function trialBlockedMessage(user: CloudUser) {

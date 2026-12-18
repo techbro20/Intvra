@@ -12,10 +12,10 @@ export const AI_MODEL_SUGGESTIONS: Record<string, ModelSuggestion[]> = {
     { label: "GPT-4.1 Mini", model: "gpt-4.1-mini", description: "Compatible fallback" },
   ],
   gemini: [
-    { label: "Gemini 3.5 Flash", model: "gemini-3.5-flash", description: "Fast multimodal" },
-    { label: "Gemini 3.1 Flash Lite", model: "gemini-3.1-flash-lite", description: "Low cost" },
-    { label: "Gemini 2.5 Flash", model: "gemini-2.5-flash", description: "Stable fallback" },
-    { label: "Gemini 2.5 Pro", model: "gemini-2.5-pro", description: "Reasoning" },
+    { label: "Gemini 3.8 Flash", model: "gemini-3.8-flash", description: "Fast multimodal" },
+    { label: "Gemini 3.6 Flash", model: "gemini-3.6-flash", description: "Multimodal fallback" },
+    { label: "Gemini 3.5 Flash-Lite", model: "gemini-3.5-flash-lite", description: "Low cost" },
+    { label: "Gemini 3.1 Pro", model: "gemini-3.1-pro-preview", description: "Reasoning" },
   ],
   claude: [
     { label: "Claude Sonnet 5", model: "claude-sonnet-5", description: "Balanced" },

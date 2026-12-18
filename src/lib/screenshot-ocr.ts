@@ -42,7 +42,7 @@ export type ScreenshotPayloadResult =
 export type AccessibilityTextPayloadResult =
   | {
       kind: "accessibility_text";
-      context: AccessibilityTextContext;
+      context: ScreenshotTextContext;
       notice: string;
     }
   | {
@@ -122,6 +122,50 @@ export function buildOcrUserMessage(
   return `${cleanPrompt}\n\n${ocrText}\n\n${instruction}`;
 }
 
+// Used when the window exposes no readable text: screenshot the screen and OCR it locally.
+async function readScreenWithOcr(
+  reason: string
+): Promise<AccessibilityTextPayloadResult> {
+  try {
+    const imageBase64 = await invoke<string>("capture_screenshot", {
+      screenId: null,
+    });
+    const result = await invoke<OcrResult>("ocr_extract_text", {
+      imageBase64,
+      language: "eng",
+    });
+    const { text, truncated } = truncateCaptureText(
+      result.text || "",
+      "[OCR text truncated]"
+    );
+    if (!text.trim()) {
+      return {
+        kind: "no_accessibility_text",
+        notice: `${reason} OCR found no readable text on screen either.`,
+      };
+    }
+    return {
+      kind: "accessibility_text",
+      context: {
+        id: createContextId(),
+        source: "ocr",
+        text,
+        confidence: result.confidence,
+        durationMs: result.durationMs,
+        truncated,
+      },
+      notice: `${reason} Ai.Intvra read the screen with OCR instead. No screenshot image was sent.`,
+    };
+  } catch (error) {
+    return {
+      kind: "no_accessibility_text",
+      notice: `${reason} The OCR fallback failed too.${
+        error instanceof Error ? ` ${error.message}` : ""
+      }`,
+    };
+  }
+}
+
 export async function prepareAccessibilityTextPayload(): Promise<AccessibilityTextPayloadResult> {
   try {
     const result = await invoke<AccessibilityTextResult>(
@@ -145,12 +189,11 @@ export async function prepareAccessibilityTextPayload(): Promise<AccessibilityTe
       "[accessibility text truncated]"
     );
     if (!text.trim()) {
-      return {
-        kind: "no_accessibility_text",
-        notice: result.error
-          ? `No window text found through Ai.Intvra Ultra Instinct Mode. ${result.error}`
-          : "No window text found through Ai.Intvra Ultra Instinct Mode. No screenshot was taken.",
-      };
+      return readScreenWithOcr(
+        result.error
+          ? `The active window exposed no text (${result.error}).`
+          : "The active window exposed no text."
+      );
     }
 
     return {
@@ -170,12 +213,8 @@ export async function prepareAccessibilityTextPayload(): Promise<AccessibilityTe
         : "Ai.Intvra Ultra Instinct Mode captured active-window text. No screenshot image was sent.",
     };
   } catch (error) {
-    return {
-      kind: "no_accessibility_text",
-      notice: `Ai.Intvra Ultra Instinct Mode could not read active-window text. No screenshot was taken.${
-        error instanceof Error ? ` ${error.message}` : ""
-      }`,
-    };
+    console.warn("Accessibility text extraction failed:", error);
+    return readScreenWithOcr("Ai.Intvra couldn't read the active window's text.");
   }
 }
 

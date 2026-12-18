@@ -1,8 +1,7 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { LogOutIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/useAuth";
-import { answersLeft, logout, PLAN_LABELS, trialBlockedMessage } from "@/lib/cloud";
+import { answersLeft, logout, openCheckout, PLAN_LABELS, trialBlockedMessage } from "@/lib/cloud";
 import { cn } from "@/lib/utils";
 
 export function AccountCard() {
@@ -48,7 +47,7 @@ export function AccountCard() {
         </p>
       ) : null}
       {!user.byok ? (
-        <Button size="sm" variant="outline" className="mt-2 w-full" onClick={() => void openUrl(user.upgradeUrl)}>
+        <Button size="sm" variant="outline" className="mt-2 w-full" onClick={() => void openCheckout()}>
           {answers <= 0 ? "Get more credits" : "Upgrade"}
         </Button>
       ) : null}

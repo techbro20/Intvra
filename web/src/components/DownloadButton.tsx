@@ -26,10 +26,11 @@ export function DownloadButton({ release }: { release: LatestRelease }) {
     <div className="flex flex-col items-center gap-2 sm:items-start">
       <a
         href={release.downloadUrl}
+        data-analytics="download_click" data-analytics-version={release.version ?? "unknown"}
         className="btn-primary inline-flex items-center gap-2.5 rounded-full px-7 py-3.5 text-base font-semibold text-white"
       >
         <WindowsIcon />
-        Download for Windows
+        Download free for Windows
       </a>
       <p className="text-xs text-muted">
         {isWindows ? meta : "Windows only for now — macOS is on the roadmap."}
