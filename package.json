@@ -1,4 +1,4 @@
-﻿{
+{
   "name": "ai-intvra",
   "private": true,
   "version": "0.2.3",
@@ -148,6 +148,9 @@
         "portable"
       ]
     },
+    "nsis": {
+      "artifactName": "Ai.Intvra-Setup-${version}.${ext}"
+    },
     "mac": {
       "icon": "build/icon.icns",
       "category": "public.app-category.productivity",
@@ -173,4 +176,3 @@
     ]
   }
 }
-
