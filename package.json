@@ -1,7 +1,7 @@
 {
   "name": "ai-intvra",
   "private": true,
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Ai.Intvra - real-time AI interview assistant overlay for Windows.",
   "author": "techbro20 <victor.immoh@gmail.com>",
   "homepage": "https://ai.intvra.com",
@@ -27,7 +27,8 @@
     "build": "tsc && vite build",
     "dist": "npm run build && electron-builder --publish never",
     "dist:win": "npm run build && electron-builder --win --publish never",
-    "dist:mac": "npm run build && node scripts/package-mac.mjs"
+    "dist:mac": "npm run build && node scripts/package-mac.mjs",
+    "dist:win:local": "npm run build && electron-builder --win --publish never -c.win.signAndEditExecutable=false"
   },
   "dependencies": {
     "@bany/curl-to-json": "^1.2.8",
