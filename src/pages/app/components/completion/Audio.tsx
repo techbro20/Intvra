@@ -12,8 +12,9 @@ export const Audio = ({
   submit,
   setState,
 }: UseCompletionReturn) => {
-  const { selectedSttProvider, localApiEnabled, selectedAudioDevices } =
+  const { selectedSttProvider, localApiEnabled, selectedAudioDevices, customizable } =
     useApp();
+  const labelsEnabled = customizable.overlayLabels?.isEnabled ?? true;
 
   const speechProviderStatus = selectedSttProvider.provider;
 
@@ -34,10 +35,11 @@ export const Audio = ({
             onClick={() => {
               setEnableVAD(!enableVAD);
             }}
-            className="phantom-icon-button"
-            title="Voice input"
+            className={`phantom-icon-button ${labelsEnabled ? "phantom-command-button" : ""}`}
+            title="Voice input (Ctrl+Shift+A)"
           >
             <Mic2Icon className="h-4 w-4" />
+            {labelsEnabled ? <span className="phantom-command-label">Voice</span> : null}
           </Button>
         )}
       </PopoverTrigger>

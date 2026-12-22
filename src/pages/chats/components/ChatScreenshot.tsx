@@ -28,7 +28,7 @@ export const ChatScreenshot = ({
   const { supportsImages } = useApp();
   const isUltraInstinct = Boolean(screenshotConfiguration.ultraInstinctEnabled);
   const captureMode = isUltraInstinct
-    ? "Ai.Intvra Ultra Instinct"
+    ? "Ai.Intvra Live Read"
     : screenshotConfiguration.enabled
     ? "Screenshot"
     : "Selection";
@@ -41,7 +41,7 @@ export const ChatScreenshot = ({
       className="size-7 lg:size-9 rounded-lg"
       title={
         isUltraInstinct
-          ? `Ai.Intvra Ultra Instinct Mode (${processingMode}) - reads active-window text without taking a screenshot`
+          ? `Ai.Intvra Live Read (${processingMode}) - reads active-window text without taking a screenshot`
           : !supportsImages
           ? `${captureMode} mode (${processingMode}) - current provider may not support image input`
           : `${captureMode} mode (${processingMode}) - ${attachedFiles.length}/${MAX_FILES} files`

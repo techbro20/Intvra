@@ -62,6 +62,16 @@ export const DEFAULT_SHORTCUT_ACTIONS: ShortcutAction[] = [
     },
   },
   {
+    id: "autofill_answer",
+    name: "Fill Answer",
+    description: "Insert the latest answer into the focused text field",
+    defaultKey: {
+      macos: "cmd+shift+f",
+      windows: "ctrl+shift+f",
+      linux: "ctrl+shift+f",
+    },
+  },
+  {
     id: "screenshot",
     name: "Screenshot",
     description: "Capture screenshot",

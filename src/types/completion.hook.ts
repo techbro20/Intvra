@@ -42,6 +42,10 @@ export interface UseCompletionReturn {
   // File attachment management
   /** Array of currently attached files */
   attachedFiles: any[];
+  /** Pinned image context reused by follow-ups (most recent 1 image) */
+  contextImages: any[];
+  /** Function to clear the pinned image context */
+  clearImageContext: () => void;
   /** Function to add a file to attachments */
   addFile: (file: File) => Promise<void>;
   /** Function to remove a file by its ID */

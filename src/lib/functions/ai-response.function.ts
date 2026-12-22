@@ -498,6 +498,9 @@ type FetchAIResponseParams = {
   onFallbackActivity?: (activity: AIResponseActivity) => void;
   onResolvedRoute?: (route: AIResponseRoute | null) => void;
   onResolvedSelectedProvider?: (selectedProvider: SelectedAIProvider) => void;
+  // Called when images had to be read locally with OCR because no image
+  // route was available, so callers can save that text into history.
+  onImageOcrText?: (ocrText: string) => void;
 };
 
 type ImageRoute = {
@@ -587,7 +590,10 @@ async function buildScreenshotTextMessage(
   }
 
   if (!texts.length) {
-    return `${userMessage}\n\n(A screenshot was attached, but the selected model can't view images and no readable text was found in it. Answer as well as you can and mention that the screenshot couldn't be read.)`;
+    return {
+      message: `${userMessage}\n\n(A screenshot was attached, but the selected model can't view images and no readable text was found in it. Answer as well as you can and mention that the screenshot couldn't be read.)`,
+      ocrText: "",
+    };
   }
 
   const blocks = texts
@@ -599,7 +605,10 @@ async function buildScreenshotTextMessage(
       return `${label}\n"""\n${text}\n"""`;
     })
     .join("\n\n");
-  return `${userMessage}\n\n${blocks}\n\nThe screenshot image itself couldn't be sent to this model, so answer from the text above. If layout or visual details matter, say they weren't available.`;
+  return {
+    message: `${userMessage}\n\n${blocks}\n\nThe screenshot image itself couldn't be sent to this model, so answer from the text above. If layout or visual details matter, say they weren't available.`,
+    ocrText: texts.join("\n\n"),
+  };
 }
 
 export async function* fetchAIResponse(
@@ -676,10 +685,11 @@ export async function* fetchAIResponse(
     onFallbackActivity?.(
       createActivity("switch_model", "Reading the screenshot as text")
     );
-    const textMessage = await buildScreenshotTextMessage(
-      userMessage,
-      imagesBase64
-    );
+    const { message: textMessage, ocrText } =
+      await buildScreenshotTextMessage(userMessage, imagesBase64);
+    if (ocrText) {
+      params.onImageOcrText?.(ocrText);
+    }
     if (signal?.aborted) return;
     yield* streamFromProvider({
       ...request,

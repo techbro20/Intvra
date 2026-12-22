@@ -65,7 +65,8 @@ export const SystemAudio = (props: useSystemAudioType) => {
     scrollAreaRef,
   } = props;
 
-  const { hasActiveLicense, supportsImages } = useApp();
+  const { hasActiveLicense, supportsImages, customizable } = useApp();
+  const labelsEnabled = customizable.overlayLabels?.isEnabled ?? true;
 
   // View mode toggle
   const [conversationMode, setConversationMode] = useState(false);
@@ -168,8 +169,8 @@ export const SystemAudio = (props: useSystemAudioType) => {
     if (setupRequired) return "Setup required - Click for instructions";
     if (error && !setupRequired) return `Error: ${error}`;
     if (isProcessing) return "Transcribing audio...";
-    if (capturing) return "Stop system audio capture";
-    return "Start system audio capture";
+    if (capturing) return "Stop system audio capture (Ctrl+Shift+M)";
+    return "Start system audio capture (Ctrl+Shift+M)";
   };
 
   return (
@@ -189,11 +190,15 @@ export const SystemAudio = (props: useSystemAudioType) => {
           onClick={handleToggleCapture}
           className={cn(
             "phantom-icon-button",
+            labelsEnabled && "phantom-command-button is-wide",
             capturing && "!border-primary/50 !text-primary",
             error && "!border-destructive/50 !text-destructive"
           )}
         >
           {getButtonIcon()}
+          {labelsEnabled ? (
+            <span className="phantom-command-label">Listen</span>
+          ) : null}
         </Button>
       </PopoverTrigger>
 

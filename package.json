@@ -1,7 +1,7 @@
-{
+﻿{
   "name": "ai-intvra",
   "private": true,
-  "version": "0.1.9",
+  "version": "0.2.3",
   "description": "Ai.Intvra - real-time AI interview assistant overlay for Windows.",
   "author": "techbro20 <victor.immoh@gmail.com>",
   "homepage": "https://ai.intvra.com",
@@ -49,6 +49,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
+    "electron-updater": "^6.8.11",
     "lucide-react": "^0.539.0",
     "moment": "^2.30.1",
     "react": "^18.3.1",
@@ -108,10 +109,27 @@
       "node_modules/zlibjs/**",
       "package.json",
       "LICENSE",
-      "NOTICE.md"
+      "NOTICE.md",
+      "node_modules/electron-updater/**",
+      "node_modules/builder-util-runtime/**",
+      "node_modules/debug/**",
+      "node_modules/ms/**",
+      "node_modules/sax/**",
+      "node_modules/fs-extra/**",
+      "node_modules/graceful-fs/**",
+      "node_modules/jsonfile/**",
+      "node_modules/universalify/**",
+      "node_modules/js-yaml/**",
+      "node_modules/argparse/**",
+      "node_modules/lazy-val/**",
+      "node_modules/lodash.escaperegexp/**",
+      "node_modules/lodash.isequal/**",
+      "node_modules/semver/**",
+      "node_modules/tiny-typed-emitter/**"
     ],
     "asarUnpack": [
       "electron/accessibility-text.ps1",
+      "electron/autofill-text.ps1",
       "node_modules/tesseract.js/**",
       "node_modules/tesseract.js-core/**",
       "node_modules/@tesseract.js-data/eng/**",
@@ -145,6 +163,14 @@
         "dmg",
         "zip"
       ]
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "techbro20",
+        "repo": "Intvra"
+      }
+    ]
   }
 }
+

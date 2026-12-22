@@ -12,6 +12,7 @@ import {
   updateAppIconVisibility,
   updateAlwaysOnTop,
   updateAutostart,
+  updateOverlayLabels,
   CustomizableState,
   DEFAULT_CUSTOMIZABLE_STATE,
   CursorType,
@@ -149,8 +150,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     });
 
   // Unified Customizable State
-  const [customizable, setCustomizable] = useState<CustomizableState>(
-    DEFAULT_CUSTOMIZABLE_STATE
+  // Read stored state up front so the first sync to the main process
+  // (overlay labels, always-on-top) matches the user's saved settings.
+  const [customizable, setCustomizable] = useState<CustomizableState>(() =>
+    getCustomizableState()
   );
   const [hasActiveLicense, setHasActiveLicense] = useState<boolean>(true);
   const [supportsImages, setSupportsImagesState] = useState<boolean>(() => {
@@ -355,8 +358,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       // check if we need to update the schema
       try {
         const parsed = JSON.parse(stored);
-        if (!parsed.autostart) {
-          // save the merged state with new autostart property
+        if (!parsed.autostart || !parsed.overlayLabels) {
+          // save the merged state with new schema properties
           setCustomizableState(customizableState);
           updateCursor(customizableState.cursor.type || "invisible");
         }
@@ -442,6 +445,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           }),
           invoke("set_always_on_top", {
             enabled: customizable.alwaysOnTop.isEnabled,
+          }),
+          invoke("set_overlay_labels", {
+            enabled: customizable.overlayLabels.isEnabled,
           }),
         ]);
       } catch (error) {
@@ -669,6 +675,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
+  const toggleOverlayLabels = async (isEnabled: boolean) => {
+    const newState = updateOverlayLabels(isEnabled);
+    setCustomizable(newState);
+    try {
+      await invoke("set_overlay_labels", { enabled: isEnabled });
+      loadData();
+    } catch (error) {
+      console.error("Failed to toggle overlay labels:", error);
+    }
+  };
+
   const setCursorType = (type: CursorType) => {
     setCustomizable((prev) => ({ ...prev, cursor: { type } }));
     updateCursor(type);
@@ -706,6 +723,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     toggleAppIconVisibility,
     toggleAlwaysOnTop,
     toggleAutostart,
+    toggleOverlayLabels,
     loadData,
     localApiEnabled,
     setLocalApiEnabled,

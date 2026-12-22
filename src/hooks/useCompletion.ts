@@ -60,6 +60,8 @@ interface CompletionState {
   error: string | null;
   notice: string | null;
   attachedFiles: AttachedFile[];
+  // Most recent image, pinned so follow-ups keep visual context.
+  contextImages: AttachedFile[];
   ocrContexts: ScreenshotTextContext[];
   responseActivities: AIResponseActivity[];
   responseRoute: AIResponseRoute | null;
@@ -85,6 +87,7 @@ export const useCompletion = () => {
     error: null,
     notice: null,
     attachedFiles: [],
+    contextImages: [],
     ocrContexts: [],
     responseActivities: [],
     responseRoute: null,
@@ -102,6 +105,7 @@ export const useCompletion = () => {
   const screenshotConfigRef = useRef(screenshotConfiguration);
   const hasCheckedPermissionRef = useRef(false);
   const screenshotInitiatedByThisContext = useRef(false);
+  const submittingRef = useRef(false);
 
   const { resizeWindow } = useWindowResize();
 
@@ -180,6 +184,10 @@ export const useCompletion = () => {
     setState((prev) => ({ ...prev, attachedFiles: [], ocrContexts: [] }));
   }, []);
 
+  const clearImageContext = useCallback(() => {
+    setState((prev) => ({ ...prev, contextImages: [] }));
+  }, []);
+
   const submit = useCallback(
     async (
       speechText?: string,
@@ -196,170 +204,208 @@ export const useCompletion = () => {
         : state.ocrContexts;
       const inputWithOcr = buildOcrUserMessage(input, activeOcrContexts);
 
-      if (!input.trim()) {
+      if (!input.trim() || submittingRef.current) {
         return;
       }
-
-      if (speechText) {
-        setState((prev) => ({
-          ...prev,
-          input: speechText,
-        }));
-      }
-
-      // Generate unique request ID
-      const requestId = generateRequestId();
-      currentRequestIdRef.current = requestId;
-
-      // Cancel any existing request
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
-
-      abortControllerRef.current = new AbortController();
-      const signal = abortControllerRef.current.signal;
+      submittingRef.current = true;
+      let requestId = "";
 
       try {
-        // Prepare message history for the AI
-        const messageHistory = state.conversationHistory.map((msg) => ({
-          role: msg.role,
-          content: msg.content,
-        }));
-
-        // Handle image attachments
-        const imagesBase64: string[] = [];
-        if (activeFiles.length > 0) {
-          activeFiles.forEach((file) => {
-            if (file.type.startsWith("image/")) {
-              imagesBase64.push(file.base64);
-            }
-          });
-        }
-
-        let fullResponse = "";
-
-        const useLocalAPI = await shouldUseLocalAPI();
-        // Check if AI provider is configured
-        if (!selectedAIProvider.provider && !useLocalAPI) {
+        if (speechText) {
           setState((prev) => ({
             ...prev,
-            isLoading: false,
-            notice: null,
-            error:
-              "No AI provider is configured. Open Dev Space and add your API key and model name.",
+            input: speechText,
           }));
-          return;
         }
 
-        const provider = allAiProviders.find(
-          (p) => p.id === selectedAIProvider.provider
-        );
-        if (!provider && !useLocalAPI) {
-          setState((prev) => ({
-            ...prev,
-            isLoading: false,
-            notice: null,
-            error: "The selected AI provider is no longer available.",
-          }));
-          return;
+        // Generate unique request ID
+        requestId = generateRequestId();
+        currentRequestIdRef.current = requestId;
+
+        // Cancel any existing request
+        if (abortControllerRef.current) {
+          abortControllerRef.current.abort();
         }
 
-        // Clear previous response and set loading state
-        setState((prev) => ({
-          ...prev,
-          isLoading: true,
-          error: null,
-          notice: transientNotice,
-          response: "",
-          responseActivities: [],
-          responseRoute: null,
-        }));
+        abortControllerRef.current = new AbortController();
+        const signal = abortControllerRef.current.signal;
 
         try {
-          // Use the fetchAIResponse function with signal
-          for await (const chunk of fetchAIResponse({
-            provider: useLocalAPI ? undefined : provider,
-            selectedProvider: selectedAIProvider,
-            systemPrompt: withInterviewerContext(systemPrompt),
-            history: messageHistory,
-            userMessage: inputWithOcr,
-            imagesBase64,
-            signal,
-            onFallbackActivity: appendResponseActivity,
-            onResolvedRoute: setResponseRoute,
-            onResolvedSelectedProvider: onSetSelectedAIProvider,
-          })) {
-            // Only update if this is still the current request
-            if (currentRequestIdRef.current !== requestId) {
-              return; // Request was superseded, stop processing
-            }
+          // Prepare message history for the AI
+          const messageHistory = state.conversationHistory.map((msg) => ({
+            role: msg.role,
+            content: msg.content,
+          }));
 
-            // Check if request was aborted
-            if (signal.aborted) {
-              return; // Request was cancelled, stop processing
-            }
+          // New images win. With no new image or screen-text context, resend
+          // the pinned image so follow-ups keep visual context instead of
+          // sticking to the first answer.
+          const newImageFiles = activeFiles.filter((file) =>
+            file.type.startsWith("image/")
+          );
+          const usingPinnedContext =
+            newImageFiles.length === 0 &&
+            activeOcrContexts.length === 0 &&
+            state.contextImages.length > 0;
+          const imagesBase64 = (
+            newImageFiles.length ? newImageFiles : usingPinnedContext ? state.contextImages : []
+          ).map((file) => file.base64);
+          const userMessageForModel = usingPinnedContext
+            ? `${inputWithOcr}\n\n[Context: the attached image is the same image from earlier in this conversation. Use it to answer this follow-up.]`
+            : inputWithOcr;
+          let imageOcrText = "";
 
-            fullResponse += chunk;
-            setState((prev) => ({
-              ...prev,
-              response: prev.response + chunk,
-            }));
-          }
-        } catch (e: any) {
-          // Only show error if this is still the current request and not aborted
-          if (currentRequestIdRef.current === requestId && !signal.aborted) {
+          let fullResponse = "";
+
+          const useLocalAPI = await shouldUseLocalAPI();
+          // Check if AI provider is configured
+          if (!selectedAIProvider.provider && !useLocalAPI) {
             setState((prev) => ({
               ...prev,
               isLoading: false,
               notice: null,
-              error: e.message || "An error occurred",
+              error:
+                "No AI provider is configured. Open Dev Space and add your API key and model name.",
+            }));
+            return;
+          }
+
+          const provider = allAiProviders.find(
+            (p) => p.id === selectedAIProvider.provider
+          );
+          if (!provider && !useLocalAPI) {
+            setState((prev) => ({
+              ...prev,
+              isLoading: false,
+              notice: null,
+              error: "The selected AI provider is no longer available.",
+            }));
+            return;
+          }
+
+          // Clear previous response and set loading state
+          setState((prev) => ({
+            ...prev,
+            isLoading: true,
+            error: null,
+            notice: transientNotice,
+            response: "",
+            responseActivities: [],
+            responseRoute: null,
+          }));
+
+          try {
+            // Use the fetchAIResponse function with signal
+            for await (const chunk of fetchAIResponse({
+              provider: useLocalAPI ? undefined : provider,
+              selectedProvider: selectedAIProvider,
+              systemPrompt: withInterviewerContext(systemPrompt),
+              history: messageHistory,
+              userMessage: userMessageForModel,
+              imagesBase64,
+              signal,
+              onFallbackActivity: appendResponseActivity,
+              onResolvedRoute: setResponseRoute,
+              onResolvedSelectedProvider: onSetSelectedAIProvider,
+              onImageOcrText: (ocrText) => {
+                imageOcrText = ocrText;
+              },
+            })) {
+              // Only update if this is still the current request
+              if (currentRequestIdRef.current !== requestId) {
+                return; // Request was superseded, stop processing
+              }
+
+              // Check if request was aborted
+              if (signal.aborted) {
+                return; // Request was cancelled, stop processing
+              }
+
+              fullResponse += chunk;
+              setState((prev) => ({
+                ...prev,
+                response: prev.response + chunk,
+              }));
+            }
+          } catch (e: any) {
+            // Only show error if this is still the current request and not aborted
+            if (currentRequestIdRef.current === requestId && !signal.aborted) {
+              setState((prev) => ({
+                ...prev,
+                isLoading: false,
+                notice: null,
+                error: e.message || "An error occurred",
+              }));
+            }
+            return;
+          }
+
+          // Only proceed if this is still the current request
+          if (currentRequestIdRef.current !== requestId || signal.aborted) {
+            return;
+          }
+
+          if (fullResponse) {
+            // If the image had to be read with OCR, save that text into the
+            // user message so later follow-ups still have it in history.
+            const ocrAlreadyInHistory =
+              imageOcrText &&
+              state.conversationHistory.some((msg) =>
+                msg.content.includes(imageOcrText.slice(0, 200))
+              );
+            const savedUserMessage =
+              imageOcrText && !ocrAlreadyInHistory
+                ? `${inputWithOcr}\n\n[Text read from the attached image by OCR]\n"""\n${imageOcrText}\n"""`
+                : inputWithOcr;
+
+            // isLoading stays true until the save finishes, so a fast
+            // follow-up cannot race stale conversation history.
+            await saveCurrentConversation(
+              savedUserMessage,
+              fullResponse,
+              newImageFiles.length ? activeFiles : []
+            );
+            setState((prev) => ({
+              ...prev,
+              isLoading: false,
+              input: "",
+              attachedFiles: [],
+              contextImages: newImageFiles.length
+                ? [newImageFiles[newImageFiles.length - 1]]
+                : prev.contextImages,
+              ocrContexts: [],
+            }));
+          } else {
+            setState((prev) => ({ ...prev, isLoading: false }));
+          }
+
+          // Focus input after AI response is complete
+          setTimeout(() => {
+            inputRef.current?.focus();
+          }, 100);
+        } catch (error) {
+          // Only show error if not aborted
+          if (!signal?.aborted && currentRequestIdRef.current === requestId) {
+            setState((prev) => ({
+              ...prev,
+              error: error instanceof Error ? error.message : "An error occurred",
+              isLoading: false,
+              notice: null,
             }));
           }
-          return;
         }
-
-        // Only proceed if this is still the current request
-        if (currentRequestIdRef.current !== requestId || signal.aborted) {
-          return;
-        }
-
-        setState((prev) => ({ ...prev, isLoading: false }));
-
-        // Focus input after AI response is complete
-        setTimeout(() => {
-          inputRef.current?.focus();
-        }, 100);
-
-        // Save the conversation after successful completion
-        if (fullResponse) {
-          await saveCurrentConversation(
-            inputWithOcr,
-            fullResponse,
-            activeFiles
-          );
-          // Clear input and attached files after saving
-          setState((prev) => ({
-            ...prev,
-            input: "",
-            attachedFiles: [],
-            ocrContexts: [],
-          }));
-        }
-      } catch (error) {
-        // Only show error if not aborted
-        if (!signal?.aborted && currentRequestIdRef.current === requestId) {
-          setState((prev) => ({
-            ...prev,
-            error: error instanceof Error ? error.message : "An error occurred",
-            isLoading: false,
-            notice: null,
-          }));
+      } finally {
+        // Only release the guard if this request still owns it; a cancel or
+        // a newer request may already have taken over.
+        if (currentRequestIdRef.current === requestId) {
+          submittingRef.current = false;
         }
       }
     },
     [
       state.input,
       state.attachedFiles,
+      state.contextImages,
       state.ocrContexts,
       selectedAIProvider,
       allAiProviders,
@@ -377,6 +423,7 @@ export const useCompletion = () => {
       abortControllerRef.current = null;
     }
     currentRequestIdRef.current = null;
+    submittingRef.current = false;
     setState((prev) => ({ ...prev, isLoading: false }));
   }, []);
 
@@ -393,6 +440,7 @@ export const useCompletion = () => {
       error: null,
       notice: null,
       attachedFiles: [],
+      contextImages: [],
       ocrContexts: [],
     }));
   }, [cancel, keepEngaged]);
@@ -414,6 +462,17 @@ export const useCompletion = () => {
   // are now imported from lib/database/chat-history.action.ts
 
   const loadConversation = useCallback((conversation: ChatConversation) => {
+    // Restore the most recent image in the conversation as pinned context.
+    let restoredContextImages: AttachedFile[] = [];
+    for (let i = conversation.messages.length - 1; i >= 0; i -= 1) {
+      const files = (conversation.messages[i].attachedFiles || []).filter(
+        (file) => file.type?.startsWith("image/") && file.base64
+      );
+      if (files.length) {
+        restoredContextImages = [files[files.length - 1]];
+        break;
+      }
+    }
     setState((prev) => ({
       ...prev,
       currentConversationId: conversation.id,
@@ -423,6 +482,9 @@ export const useCompletion = () => {
       error: null,
       notice: null,
       isLoading: false,
+      attachedFiles: [],
+      contextImages: restoredContextImages,
+      ocrContexts: [],
       responseActivities: [],
     }));
   }, []);
@@ -438,6 +500,7 @@ export const useCompletion = () => {
       notice: null,
       isLoading: false,
       attachedFiles: [],
+      contextImages: [],
       ocrContexts: [],
       responseActivities: [],
     }));
@@ -809,6 +872,14 @@ export const useCompletion = () => {
 
   const handleScreenshotSubmit = useCallback(
     async (base64: string, prompt?: string) => {
+      // Auto-submit shares the submit guard so it cannot race a follow-up.
+      if (prompt && submittingRef.current) {
+        return;
+      }
+      if (prompt) {
+        submittingRef.current = true;
+      }
+      let screenshotRequestId = "";
       const config = screenshotConfigRef.current;
       if (
         state.attachedFiles.length >= MAX_FILES &&
@@ -819,6 +890,9 @@ export const useCompletion = () => {
           error: `You can only upload ${MAX_FILES} files`,
           notice: null,
         }));
+        if (prompt) {
+          submittingRef.current = false;
+        }
         return;
       }
 
@@ -842,9 +916,11 @@ export const useCompletion = () => {
               : prompt;
           const imagesBase64 =
             payload.kind === "image" ? [payload.imageBase64] : [];
+          let imageOcrText = "";
 
           // Generate unique request ID
           const requestId = generateRequestId();
+          screenshotRequestId = requestId;
           currentRequestIdRef.current = requestId;
 
           // Cancel any existing request
@@ -914,6 +990,9 @@ export const useCompletion = () => {
               onFallbackActivity: appendResponseActivity,
               onResolvedRoute: setResponseRoute,
               onResolvedSelectedProvider: onSetSelectedAIProvider,
+              onImageOcrText: (ocrText) => {
+                imageOcrText = ocrText;
+              },
             })) {
               // Only update if this is still the current request
               if (currentRequestIdRef.current !== requestId || signal.aborted) {
@@ -932,26 +1011,35 @@ export const useCompletion = () => {
               return;
             }
 
-            setState((prev) => ({ ...prev, isLoading: false }));
+            // Save the conversation after successful completion. The
+            // ocr_text payload already carries its text in userMessage via
+            // buildOcrUserMessage; an image payload read by OCR fallback
+            // gets that text appended here so history keeps it.
+            if (fullResponse) {
+              const savedUserMessage =
+                imageOcrText && !userMessage.includes(imageOcrText.slice(0, 200))
+                  ? `${userMessage}\n\n[Text read from the attached image by OCR]\n"""\n${imageOcrText}\n"""`
+                  : userMessage;
+              // isLoading stays true until the save finishes (the finally
+              // below clears it), so follow-ups cannot race stale history.
+              await saveCurrentConversation(
+                savedUserMessage,
+                fullResponse,
+                attachedFile ? [attachedFile] : []
+              );
+              setState((prev) => ({
+                ...prev,
+                input: "",
+                contextImages: attachedFile
+                  ? [attachedFile]
+                  : prev.contextImages,
+              }));
+            }
 
             // Focus input after screenshot AI response is complete
             setTimeout(() => {
               inputRef.current?.focus();
             }, 100);
-
-            // Save the conversation after successful completion
-            if (fullResponse) {
-              await saveCurrentConversation(
-                userMessage,
-                fullResponse,
-                attachedFile ? [attachedFile] : []
-              );
-              // Clear input after saving
-              setState((prev) => ({
-                ...prev,
-                input: "",
-              }));
-            }
           } catch (e: any) {
             // Only show error if this is still the current request and not aborted
             if (currentRequestIdRef.current === requestId && !signal.aborted) {
@@ -1018,6 +1106,14 @@ export const useCompletion = () => {
           isLoading: false,
           notice: null,
         }));
+      } finally {
+        if (
+          prompt &&
+          (!screenshotRequestId ||
+            currentRequestIdRef.current === screenshotRequestId)
+        ) {
+          submittingRef.current = false;
+        }
       }
     },
     [
@@ -1120,6 +1216,29 @@ export const useCompletion = () => {
         return;
       }
 
+      if (payload.kind === "image") {
+        const attachedFile: AttachedFile = {
+          id: Date.now().toString(),
+          name: `window_${Date.now()}.png`,
+          type: "image/png",
+          base64: payload.imageBase64,
+          size: payload.imageBase64.length,
+        };
+        if (prompt) {
+          await submit(prompt, [attachedFile], [], payload.notice);
+          return;
+        }
+        setState((prev) => ({
+          ...prev,
+          attachedFiles: [...prev.attachedFiles, attachedFile],
+          response: "",
+          error: null,
+          notice: `${payload.notice} Add a prompt and press Enter to send it.`,
+          responseActivities: [],
+        }));
+        return;
+      }
+
       if (prompt) {
         await submit(prompt, [], [payload.context], payload.notice);
         return;
@@ -1214,6 +1333,7 @@ export const useCompletion = () => {
             notice: null,
             isLoading: false,
             attachedFiles: [],
+            contextImages: [],
             ocrContexts: [],
             responseActivities: [],
           }));
@@ -1234,6 +1354,64 @@ export const useCompletion = () => {
     startNewConversation,
     submit,
   ]);
+
+  // Fill shortcut (Ctrl+Shift+F): focus is in the target app, so fill the
+  // currently focused field with the latest answer. User-triggered only.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    listen("autofill-requested", async () => {
+      const answer = state.response.trim();
+      if (!answer || state.isLoading) {
+        setState((prev) => ({
+          ...prev,
+          notice: state.isLoading
+            ? "Wait for the answer to finish, then press Ctrl+Shift+F to fill it."
+            : "No answer to fill yet. Ask a question first, click into the field, then press Ctrl+Shift+F.",
+        }));
+        return;
+      }
+      try {
+        const result = await invoke<{
+          ok: boolean;
+          method: string | null;
+          appended: boolean;
+          error: string | null;
+        }>("autofill_answer", { text: answer, mode: "focused" });
+        if (result.ok) {
+          setState((prev) => ({
+            ...prev,
+            error: null,
+            notice: result.appended
+              ? "Filled — answer appended after the existing text."
+              : "Filled the focused field with the latest answer.",
+          }));
+        } else {
+          try {
+            await navigator.clipboard.writeText(answer);
+          } catch {}
+          setState((prev) => ({
+            ...prev,
+            notice: `${result.error || "Autofill failed."} The answer was copied — paste it with Ctrl+V.`,
+          }));
+        }
+      } catch (error) {
+        try {
+          await navigator.clipboard.writeText(answer);
+        } catch {}
+        setState((prev) => ({
+          ...prev,
+          notice: `Autofill failed${
+            error instanceof Error ? `: ${error.message}` : ""
+          }. The answer was copied — paste it with Ctrl+V.`,
+        }));
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [state.response, state.isLoading]);
 
   // Auto scroll to bottom when response updates
   useEffect(() => {
@@ -1315,7 +1493,7 @@ export const useCompletion = () => {
       response: "",
       error: null,
       notice: config.ultraInstinctEnabled
-        ? "Ai.Intvra Ultra Instinct Mode is reading active-window text..."
+        ? "Ai.Intvra Live Read is reading active-window text..."
         : config.enabled
         ? "Capturing screenshot..."
         : "Select an area to capture. The response panel will update after capture.",
@@ -1500,6 +1678,8 @@ export const useCompletion = () => {
     error: state.error,
     notice: state.notice,
     attachedFiles: state.attachedFiles,
+    contextImages: state.contextImages,
+    clearImageContext,
     addFile,
     removeFile,
     clearFiles,

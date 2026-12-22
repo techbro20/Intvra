@@ -46,6 +46,11 @@ const DEV_URL = process.env.PHANTOM_DEV_URL || "http://127.0.0.1:1420";
 const TOP_OFFSET = 54;
 const MAIN_WINDOW_WIDTH = 560;
 const MAIN_WINDOW_COLLAPSED_HEIGHT = 52;
+const MAIN_WINDOW_LABELLED_COLLAPSED_HEIGHT = 66;
+const OVERLAY_PILL_WIDTH = 120;
+const OVERLAY_PILL_HEIGHT = 40;
+const RESPONSE_WINDOW_MIN_WIDTH = 340;
+const RESPONSE_WINDOW_MIN_HEIGHT = 280;
 const MAIN_WINDOW_EXPANDED_FALLBACK_HEIGHT = 720;
 const RESPONSE_WINDOW_MAX_HEIGHT = 560;
 const OVERLAY_SCALE_MIN = 0.85;
@@ -66,6 +71,16 @@ let responseWindowLoadPending = false;
 let tray;
 let lastResponseWindowState = null;
 let alwaysOnTopEnabled = false;
+let overlayCollapsed = false;
+let overlayHidden = false;
+let responseWasVisibleBeforeHide = false;
+let expandedMainWindowBounds = null;
+let responseWindowUserBounds = null;
+let responseWindowExpanded = false;
+let responseWindowRestoreBounds = null;
+let lastExternalTargetWindow = null;
+let targetWindowInfoCache = null;
+let lastProgrammaticResponseBounds = null;
 let zOrderReassertTimer = null;
 let sqlPromise;
 let sqlDb;
@@ -424,19 +439,39 @@ function writeOverlayScale(value) {
   return settings.overlayScale;
 }
 
+function readOverlayLabelsEnabled() {
+  // Labels default on for existing installs that predate the setting.
+  return readAppSettings().overlayLabelsEnabled !== false;
+}
+
+function writeOverlayLabelsEnabled(enabled) {
+  const settings = readAppSettings();
+  settings.overlayLabelsEnabled = Boolean(enabled);
+  writeAppSettings(settings);
+  return settings.overlayLabelsEnabled;
+}
+
 function getOverlayMetrics(scale = readOverlayScale()) {
   const normalizedScale = clampOverlayScale(scale);
+  const labelsEnabled = readOverlayLabelsEnabled();
   return {
     scale: normalizedScale,
     min: OVERLAY_SCALE_MIN,
     max: OVERLAY_SCALE_MAX,
     step: OVERLAY_SCALE_STEP,
     width: Math.round(MAIN_WINDOW_WIDTH * normalizedScale),
-    collapsedHeight: Math.round(MAIN_WINDOW_COLLAPSED_HEIGHT * normalizedScale),
+    collapsedHeight: Math.round(
+      (labelsEnabled
+        ? MAIN_WINDOW_LABELLED_COLLAPSED_HEIGHT
+        : MAIN_WINDOW_COLLAPSED_HEIGHT) * normalizedScale
+    ),
     expandedHeight: Math.round(
       MAIN_WINDOW_EXPANDED_FALLBACK_HEIGHT * normalizedScale
     ),
     responseHeight: Math.round(RESPONSE_WINDOW_MAX_HEIGHT * normalizedScale),
+    labelsEnabled,
+    pillWidth: Math.round(OVERLAY_PILL_WIDTH * normalizedScale),
+    pillHeight: Math.round(OVERLAY_PILL_HEIGHT * normalizedScale),
   };
 }
 
@@ -448,7 +483,7 @@ function normalizeRequestedWindowHeight(height) {
   const metrics = getOverlayMetrics();
   const requestedHeight = Number(height);
   if (!Number.isFinite(requestedHeight)) return metrics.expandedHeight;
-  if (requestedHeight <= MAIN_WINDOW_COLLAPSED_HEIGHT + 16) {
+  if (requestedHeight <= MAIN_WINDOW_LABELLED_COLLAPSED_HEIGHT + 16) {
     return metrics.collapsedHeight;
   }
   if (requestedHeight >= MAIN_WINDOW_EXPANDED_FALLBACK_HEIGHT - 16) {
@@ -462,12 +497,25 @@ function applyOverlayScale(value) {
   const metrics = getOverlayMetrics(scale);
 
   if (mainWindow && !mainWindow.isDestroyed()) {
-    const currentBounds = mainWindow.getBounds();
-    const nextHeight =
-      currentBounds.height <= MAIN_WINDOW_COLLAPSED_HEIGHT + 24
-        ? metrics.collapsedHeight
-        : clampMainWindowHeight(currentBounds.height);
-    resizeMainWindow(nextHeight);
+    if (overlayCollapsed) {
+      const currentBounds = mainWindow.getBounds();
+      mainWindow.setBounds(
+        clampBoundsToWorkArea({
+          x: currentBounds.x + currentBounds.width - metrics.pillWidth,
+          y: currentBounds.y,
+          width: metrics.pillWidth,
+          height: metrics.pillHeight,
+        }),
+        false
+      );
+    } else {
+      const currentBounds = mainWindow.getBounds();
+      const nextHeight =
+        currentBounds.height <= MAIN_WINDOW_LABELLED_COLLAPSED_HEIGHT + 30
+          ? metrics.collapsedHeight
+          : clampMainWindowHeight(currentBounds.height);
+      resizeMainWindow(nextHeight);
+    }
   }
 
   syncResponseWindowToMain();
@@ -476,8 +524,74 @@ function applyOverlayScale(value) {
   return metrics;
 }
 
+function applyOverlayLabels(enabled) {
+  writeOverlayLabelsEnabled(enabled);
+  const metrics = getOverlayMetrics();
+
+  if (mainWindow && !mainWindow.isDestroyed() && !overlayCollapsed) {
+    const currentBounds = mainWindow.getBounds();
+    // Only the collapsed bar changes height; an expanded popover keeps its
+    // height and the response window is repositioned below the new bar.
+    if (
+      currentBounds.height <=
+      MAIN_WINDOW_LABELLED_COLLAPSED_HEIGHT * metrics.scale + 24
+    ) {
+      resizeMainWindow(metrics.collapsedHeight);
+    } else {
+      syncResponseWindowToMain();
+    }
+  }
+
+  emitToAll("overlay-scale-changed", metrics);
+  scheduleZOrderReassertion();
+  return metrics;
+}
+
+function clampBoundsToWorkArea(bounds, display) {
+  const targetDisplay =
+    display ||
+    (bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y)
+      ? screen.getDisplayMatching({
+          x: Math.round(bounds.x),
+          y: Math.round(bounds.y),
+          width: Math.max(1, Math.round(bounds.width || 1)),
+          height: Math.max(1, Math.round(bounds.height || 1)),
+        })
+      : getOverlayDisplay());
+  const workArea = targetDisplay.workArea;
+  const width = Math.round(
+    Math.min(Math.max(bounds.width || 1, 1), workArea.width)
+  );
+  const height = Math.round(
+    Math.min(Math.max(bounds.height || 1, 1), workArea.height)
+  );
+  return {
+    x: Math.round(
+      Math.min(
+        Math.max(bounds.x, workArea.x),
+        workArea.x + workArea.width - width
+      )
+    ),
+    y: Math.round(
+      Math.min(
+        Math.max(bounds.y, workArea.y),
+        workArea.y + workArea.height - height
+      )
+    ),
+    width,
+    height,
+  };
+}
+
 function positionMainWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (overlayCollapsed) {
+    mainWindow.setBounds(
+      clampBoundsToWorkArea(mainWindow.getBounds(), getOverlayDisplay()),
+      false
+    );
+    return;
+  }
   const display = getOverlayDisplay();
   const bounds = display.workArea;
   const [width] = mainWindow.getSize();
@@ -506,6 +620,9 @@ function clampMainWindowHeight(height) {
 
 function resizeMainWindow(height) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  // The collapsed pill owns its size; popover resize requests must not
+  // fight it. Expanding restores the stored expanded bounds.
+  if (overlayCollapsed) return;
 
   const metrics = getOverlayMetrics();
   const nextHeight = clampMainWindowHeight(height);
@@ -529,6 +646,57 @@ function resizeMainWindow(height) {
   syncResponseWindowToMain();
 }
 
+function setOverlayCollapsed(collapsed) {
+  const nextCollapsed = Boolean(collapsed);
+  const metrics = getOverlayMetrics();
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    overlayCollapsed = nextCollapsed;
+    return { collapsed: overlayCollapsed, metrics };
+  }
+  if (overlayCollapsed === nextCollapsed) {
+    return { collapsed: overlayCollapsed, metrics };
+  }
+
+  const currentBounds = mainWindow.getBounds();
+  if (nextCollapsed) {
+    expandedMainWindowBounds = { ...currentBounds };
+    overlayCollapsed = true;
+    // Anchor the pill to the right edge of the bar, near Collapse/Hide.
+    mainWindow.setBounds(
+      clampBoundsToWorkArea({
+        x: currentBounds.x + currentBounds.width - metrics.pillWidth,
+        y: currentBounds.y,
+        width: metrics.pillWidth,
+        height: metrics.pillHeight,
+      }),
+      false
+    );
+  } else {
+    overlayCollapsed = false;
+    const stored = expandedMainWindowBounds || currentBounds;
+    const storedWasBar =
+      stored.height <= MAIN_WINDOW_LABELLED_COLLAPSED_HEIGHT * metrics.scale + 24;
+    const nextHeight = storedWasBar
+      ? metrics.collapsedHeight
+      : clampMainWindowHeight(stored.height);
+    mainWindow.setBounds(
+      clampBoundsToWorkArea({
+        x: currentBounds.x + currentBounds.width - metrics.width,
+        y: currentBounds.y,
+        width: metrics.width,
+        height: nextHeight,
+      }),
+      false
+    );
+    expandedMainWindowBounds = null;
+    syncResponseWindowToMain();
+  }
+
+  emitToAll("overlay-collapsed-changed", overlayCollapsed);
+  scheduleZOrderReassertion();
+  return { collapsed: overlayCollapsed, metrics };
+}
+
 function getResponseWindowBounds() {
   const metrics = getOverlayMetrics();
   const display =
@@ -546,21 +714,103 @@ function getResponseWindowBounds() {
           height: metrics.collapsedHeight,
         };
   const gap = 8;
-  const y = mainBounds.y + metrics.collapsedHeight + gap;
+  const anchorX = overlayCollapsed
+    ? expandedMainWindowBounds?.x ??
+      mainBounds.x + mainBounds.width - metrics.width
+    : mainBounds.x;
+  const anchorHeight = overlayCollapsed
+    ? mainBounds.height
+    : metrics.collapsedHeight;
+  const y = mainBounds.y + anchorHeight + gap;
   const maxHeight = Math.max(260, workArea.y + workArea.height - y - 12);
 
-  return {
-    x: mainBounds.x,
-    y,
-    width: metrics.width,
-    height: Math.min(metrics.responseHeight, maxHeight),
-  };
+  return clampBoundsToWorkArea(
+    {
+      x: anchorX,
+      y,
+      width: metrics.width,
+      height: Math.min(metrics.responseHeight, maxHeight),
+    },
+    display
+  );
+}
+
+function setResponseWindowBounds(bounds, options = {}) {
+  if (!responseWindow || responseWindow.isDestroyed()) return null;
+  const nextBounds = clampBoundsToWorkArea(bounds);
+  lastProgrammaticResponseBounds = { ...nextBounds };
+  if (options.userSized) {
+    responseWindowUserBounds = { ...nextBounds };
+  }
+  responseWindow.setBounds(nextBounds, false);
+  return nextBounds;
 }
 
 function syncResponseWindowToMain() {
-  if (responseWindow && !responseWindow.isDestroyed()) {
-    responseWindow.setBounds(getResponseWindowBounds(), false);
+  if (!responseWindow || responseWindow.isDestroyed()) return;
+  // While the overlay is a pill, leave the answer where it is.
+  if (overlayCollapsed) return;
+  if (responseWindowExpanded) {
+    setResponseWindowBounds(responseWindow.getBounds());
+    return;
   }
+  const defaultBounds = getResponseWindowBounds();
+  if (responseWindowUserBounds) {
+    // Preserve the size the user chose; only reposition under the bar and
+    // clamp the result to the work area.
+    setResponseWindowBounds({
+      x: defaultBounds.x,
+      y: defaultBounds.y,
+      width: responseWindowUserBounds.width,
+      height: responseWindowUserBounds.height,
+    });
+    return;
+  }
+  setResponseWindowBounds(defaultBounds);
+}
+
+function toggleResponseWindowExpanded() {
+  const win = createResponseWindow();
+  const metrics = getOverlayMetrics();
+  const display = screen.getDisplayMatching(win.getBounds());
+  const workArea = display.workArea;
+
+  if (!responseWindowExpanded) {
+    responseWindowRestoreBounds = { ...win.getBounds() };
+    const mainBounds =
+      mainWindow && !mainWindow.isDestroyed()
+        ? mainWindow.getBounds()
+        : win.getBounds();
+    const width = Math.min(
+      Math.round(900 * metrics.scale),
+      workArea.width - 24
+    );
+    let y = Math.max(
+      workArea.y + 12,
+      mainBounds.y + metrics.collapsedHeight + 8
+    );
+    let height = workArea.y + workArea.height - 12 - y;
+    if (height < 360) {
+      y = workArea.y + 12;
+      height = workArea.height - 24;
+    }
+    const x = Math.round(mainBounds.x + (mainBounds.width - width) / 2);
+    responseWindowExpanded = true;
+    setResponseWindowBounds(
+      { x, y, width, height },
+      { userSized: true }
+    );
+  } else {
+    responseWindowExpanded = false;
+    const restoreBounds =
+      responseWindowRestoreBounds || getResponseWindowBounds();
+    responseWindowRestoreBounds = null;
+    setResponseWindowBounds(restoreBounds, { userSized: true });
+  }
+
+  sendToWindow(win, "response-window-expanded-changed", responseWindowExpanded);
+  scheduleZOrderReassertion();
+  return { expanded: responseWindowExpanded };
 }
 
 function createBaseWindow(label, options) {
@@ -671,12 +921,47 @@ function scheduleZOrderReassertion(delay = 60) {
 function showMainWindowAndReassert(options = {}) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const shouldFocus = options.focus !== false;
+  overlayHidden = false;
   mainWindow.show();
   applyOverlayZOrder(mainWindow, alwaysOnTopEnabled, { forceTop: true });
   if (shouldFocus) {
     mainWindow.focus();
   }
+  emitToAll("toggle-window-visibility", false);
+  if (
+    (responseWasVisibleBeforeHide || lastResponseWindowState?.open) &&
+    responseWindow &&
+    !responseWindow.isDestroyed()
+  ) {
+    responseWindow.setIgnoreMouseEvents(false);
+    if (!responseWindow.isVisible()) {
+      responseWindow.showInactive();
+    }
+    applyOverlayZOrder(responseWindow, true, { forceTop: true });
+    if (lastResponseWindowState?.open) {
+      sendToWindow(
+        responseWindow,
+        "response-window-state",
+        lastResponseWindowState
+      );
+    }
+  }
+  responseWasVisibleBeforeHide = false;
   scheduleZOrderReassertion();
+}
+
+function hideOverlayWindows(options = {}) {
+  responseWasVisibleBeforeHide = isResponseWindowVisible();
+  overlayHidden = true;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.hide();
+  }
+  // Preserve the answer so Ctrl+\ (or the tray) brings it back as it was.
+  hideResponseWindow({ preserveState: true });
+  if (options.hideDashboard && dashboardWindow && !dashboardWindow.isDestroyed()) {
+    dashboardWindow.hide();
+  }
+  emitToAll("toggle-window-visibility", true);
 }
 
 function createMainWindow() {
@@ -795,7 +1080,9 @@ function createResponseWindow() {
     ...getResponseWindowBounds(),
     frame: false,
     transparent: true,
-    resizable: false,
+    resizable: true,
+    minWidth: RESPONSE_WINDOW_MIN_WIDTH,
+    minHeight: RESPONSE_WINDOW_MIN_HEIGHT,
     movable: true,
     show: false,
     skipTaskbar: true,
@@ -806,9 +1093,30 @@ function createResponseWindow() {
 
   responseWindow.loadURL(getIndexUrl("/response-overlay"));
   applyOverlayZOrder(responseWindow, true, { forceTop: true });
+  const trackUserBounds = () => {
+    if (!responseWindow || responseWindow.isDestroyed()) return;
+    const bounds = responseWindow.getBounds();
+    const expected = lastProgrammaticResponseBounds;
+    const isProgrammatic =
+      expected &&
+      Math.abs(bounds.x - expected.x) <= 2 &&
+      Math.abs(bounds.y - expected.y) <= 2 &&
+      Math.abs(bounds.width - expected.width) <= 2 &&
+      Math.abs(bounds.height - expected.height) <= 2;
+    if (!isProgrammatic) {
+      responseWindowUserBounds = { ...bounds };
+    }
+    scheduleZOrderReassertion();
+  };
+  responseWindow.on("resize", trackUserBounds);
+  responseWindow.on("move", trackUserBounds);
   responseWindow.on("closed", () => {
     responseWindow = null;
     responseWindowLoadPending = false;
+    responseWindowUserBounds = null;
+    responseWindowExpanded = false;
+    responseWindowRestoreBounds = null;
+    lastProgrammaticResponseBounds = null;
   });
   responseWindow.on("show", () => scheduleZOrderReassertion());
   responseWindow.on("blur", () => {
@@ -827,11 +1135,16 @@ function updateResponseWindow(state) {
   lastResponseWindowState = state || null;
 
   if (!state?.open) {
+    responseWasVisibleBeforeHide = false;
     hideResponseWindow();
     return null;
   }
 
   const win = createResponseWindow();
+  if (overlayHidden) {
+    // Streaming continues while hidden; keep the answer stored, not shown.
+    return null;
+  }
   syncResponseWindowToMain();
   win.setIgnoreMouseEvents(false);
   applyOverlayZOrder(win, true, { forceTop: true });
@@ -878,11 +1191,16 @@ function hideResponseWindow(options = {}) {
     if (destroy) {
       responseWindow.destroy();
       responseWindow = null;
+      responseWindowUserBounds = null;
+      responseWindowExpanded = false;
+      responseWindowRestoreBounds = null;
+      lastProgrammaticResponseBounds = null;
     }
   }
 }
 
 function closeResponseWindowFromShortcut() {
+  responseWasVisibleBeforeHide = false;
   sendToWindow(mainWindow, "response-window-action", { action: "close" });
   hideResponseWindow({ destroy: true });
 }
@@ -904,13 +1222,7 @@ function toggleDashboard() {
 }
 
 function hidePhantomWindows() {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.hide();
-  }
-  hideResponseWindow({ destroy: true });
-  if (dashboardWindow && !dashboardWindow.isDestroyed()) {
-    dashboardWindow.hide();
-  }
+  hideOverlayWindows({ hideDashboard: true });
 }
 
 function setupTray() {
@@ -1022,23 +1334,30 @@ function handleShortcut(actionId) {
   }
   if (actionId === "toggle_window") {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (isResponseWindowVisible()) {
+    if (overlayCollapsed && mainWindow.isVisible()) {
+      // From the pill, Ctrl+\ reopens the command overlay instead of hiding.
+      setOverlayCollapsed(false);
+      showMainWindowAndReassert();
+      sendToWindow(mainWindow, "focus-text-input", {});
+      return;
+    }
+    if (isResponseWindowVisible() && mainWindow.isVisible()) {
       closeResponseWindowFromShortcut();
       return;
     }
     if (mainWindow.isVisible()) {
-      mainWindow.hide();
-      hideResponseWindow({ destroy: true });
-      emitToAll("toggle-window-visibility", true);
+      hideOverlayWindows();
     } else {
       showMainWindowAndReassert();
-      emitToAll("toggle-window-visibility", false);
-      sendToWindow(mainWindow, "focus-text-input", {});
+      if (!overlayCollapsed) {
+        sendToWindow(mainWindow, "focus-text-input", {});
+      }
     }
     return;
   }
   if (actionId === "focus_input") {
     if (mainWindow && !mainWindow.isDestroyed()) {
+      if (overlayCollapsed) setOverlayCollapsed(false);
       showMainWindowAndReassert();
       sendToWindow(mainWindow, "focus-text-input", {});
     }
@@ -1050,17 +1369,29 @@ function handleShortcut(actionId) {
   }
   if (actionId === "audio_recording") {
     if (mainWindow && !mainWindow.isDestroyed()) {
+      if (overlayCollapsed) setOverlayCollapsed(false);
       showMainWindowAndReassert();
       sendToWindow(mainWindow, "start-audio-recording", {});
     }
     return;
   }
   if (actionId === "screenshot") {
+    if (mainWindow && !mainWindow.isDestroyed() && overlayCollapsed) {
+      setOverlayCollapsed(false);
+      showMainWindowAndReassert();
+    }
     emitToAll("trigger-screenshot", {});
+    return;
+  }
+  if (actionId === "autofill_answer") {
+    // Focus stays in the target app; the renderer supplies the latest
+    // answer and main fills the currently focused field.
+    emitToAll("autofill-requested", {});
     return;
   }
   if (actionId === "system_audio") {
     if (mainWindow && !mainWindow.isDestroyed()) {
+      if (overlayCollapsed) setOverlayCollapsed(false);
       showMainWindowAndReassert();
       sendToWindow(mainWindow, "toggle-system-audio", {});
     }
@@ -1316,7 +1647,10 @@ async function extractOcrText(args = {}) {
 
   const startedAt = Date.now();
   const worker = await getOcrWorker(args.language || "eng");
-  const imageBuffer = Buffer.from(imageBase64, "base64");
+  let imageBuffer = Buffer.from(imageBase64, "base64");
+  if (args.preprocess) {
+    imageBuffer = preprocessImageForOcr(imageBuffer);
+  }
   const result = await worker.recognize(imageBuffer);
   return {
     text: normalizeOcrText(result?.data?.text || ""),
@@ -1345,6 +1679,47 @@ async function terminateOcrWorker() {
     await worker.terminate();
   } catch {
     // The OCR worker may already be torn down during app shutdown.
+  }
+}
+
+
+function preprocessImageForOcr(imageBuffer) {
+  try {
+    let image = nativeImage.createFromBuffer(imageBuffer);
+    if (image.isEmpty()) return imageBuffer;
+    const size = image.getSize();
+    // Upscale small captures so Tesseract sees larger glyphs; cap the width
+    // so full-screen captures do not get slower for no gain.
+    if (size.width > 0 && size.width < 1800) {
+      const scale = Math.min(2, 2400 / size.width);
+      image = image.resize({
+        width: Math.round(size.width * scale),
+        height: Math.round(size.height * scale),
+        quality: "best",
+      });
+    }
+    // Grayscale + mild contrast stretch on the raw BGRA bitmap.
+    const bitmap = image.toBitmap();
+    const resized = image.getSize();
+    for (let i = 0; i + 3 < bitmap.length; i += 4) {
+      const gray = Math.round(
+        0.114 * bitmap[i] + 0.587 * bitmap[i + 1] + 0.299 * bitmap[i + 2]
+      );
+      const contrasted = Math.max(
+        0,
+        Math.min(255, Math.round((gray - 128) * 1.18 + 128))
+      );
+      bitmap[i] = contrasted;
+      bitmap[i + 1] = contrasted;
+      bitmap[i + 2] = contrasted;
+    }
+    const processed = nativeImage.createFromBitmap(bitmap, {
+      width: resized.width,
+      height: resized.height,
+    });
+    return processed.isEmpty() ? imageBuffer : processed.toPNG();
+  } catch {
+    return imageBuffer;
   }
 }
 
@@ -1380,7 +1755,7 @@ function normalizeAccessibilityText(text) {
     .trim();
 }
 
-function runPowerShell(command, timeoutMs = 9000) {
+function runPowerShell(command, timeoutMs = 9000, stdinText = null) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       getPowerShellPath(),
@@ -1394,10 +1769,14 @@ function runPowerShell(command, timeoutMs = 9000) {
       ],
       {
         windowsHide: true,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [stdinText == null ? "ignore" : "pipe", "pipe", "pipe"],
       }
     );
 
+    if (stdinText != null && child.stdin) {
+      child.stdin.write(stdinText);
+      child.stdin.end();
+    }
     let stdout = "";
     let stderr = "";
     const timeout = setTimeout(() => {
@@ -1443,7 +1822,7 @@ async function extractAccessibilityText(args = {}) {
       durationMs: 0,
       truncated: false,
       unsupportedPlatform: true,
-      error: "Ai.Intvra Ultra Instinct Mode is only available on Windows.",
+      error: "Ai.Intvra Live Read is only available on Windows.",
     };
   }
 
@@ -1472,16 +1851,157 @@ async function extractAccessibilityText(args = {}) {
   }
 
   const parsed = JSON.parse(raw);
-  return {
+  const result = {
     text: normalizeAccessibilityText(parsed.text),
     windowTitle: String(parsed.windowTitle || ""),
     processId: Number(parsed.processId || 0),
+    windowHandle: Number(parsed.windowHandle || 0),
+    bounds: parsed.bounds || null,
+    charCount: Number(parsed.charCount || 0),
     elementCount: Number(parsed.elementCount || 0),
     durationMs: Number(parsed.durationMs || Date.now() - startedAt),
     truncated: Boolean(parsed.truncated),
     unsupportedPlatform: false,
     error: parsed.error ? String(parsed.error) : null,
   };
+  if (result.windowHandle || result.bounds) {
+    lastExternalTargetWindow = {
+      windowHandle: result.windowHandle,
+      windowTitle: result.windowTitle,
+      processId: result.processId,
+      bounds: result.bounds,
+      capturedAt: Date.now(),
+    };
+  }
+  return result;
+}
+
+
+async function getTargetWindowInfo() {
+  if (process.platform !== "win32") return null;
+  if (
+    targetWindowInfoCache &&
+    Date.now() - targetWindowInfoCache.capturedAt < 5000
+  ) {
+    return targetWindowInfoCache.info;
+  }
+  const config = {
+    excludeProcessId: process.pid,
+    appName: app.getName() || "Ai.Intvra",
+  };
+  const command = `. ${quotePowerShellSingle(
+    getAccessibilityScriptPath()
+  )}; Invoke-PhantomTargetWindow -ConfigJson ${quotePowerShellSingle(
+    JSON.stringify(config)
+  )}`;
+  try {
+    const raw = await runPowerShell(command, 8000);
+    const parsed = JSON.parse(raw);
+    if (!parsed.found) return null;
+    const info = {
+      windowTitle: String(parsed.windowTitle || ""),
+      processId: Number(parsed.processId || 0),
+      windowHandle: Number(parsed.windowHandle || 0),
+      bounds: parsed.bounds || null,
+    };
+    targetWindowInfoCache = { info, capturedAt: Date.now() };
+    lastExternalTargetWindow = { ...info, capturedAt: Date.now() };
+    return info;
+  } catch {
+    return null;
+  }
+}
+
+async function captureTargetWindowBase64() {
+  const info = await getTargetWindowInfo();
+  const bounds = info?.bounds;
+  if (!bounds || !bounds.width || !bounds.height) {
+    return {
+      imageBase64: await captureDisplayBase64(getTargetDisplayForMainWindow()),
+      cropped: false,
+      windowTitle: info?.windowTitle || "",
+    };
+  }
+  const display = screen.getDisplayMatching(bounds);
+  const source = await getScreenSourceForDisplay(display);
+  if (!source?.thumbnail || source.thumbnail.isEmpty()) {
+    throw getScreenCaptureError();
+  }
+  const image = source.thumbnail;
+  const imageSize = image.getSize();
+  const scaleX = imageSize.width / display.bounds.width;
+  const scaleY = imageSize.height / display.bounds.height;
+  const rect = {
+    x: Math.max(0, Math.round((bounds.x - display.bounds.x) * scaleX)),
+    y: Math.max(0, Math.round((bounds.y - display.bounds.y) * scaleY)),
+    width: Math.round(bounds.width * scaleX),
+    height: Math.round(bounds.height * scaleY),
+  };
+  rect.width = Math.max(1, Math.min(rect.width, imageSize.width - rect.x));
+  rect.height = Math.max(1, Math.min(rect.height, imageSize.height - rect.y));
+  const cropped = image.crop(rect);
+  if (cropped.isEmpty()) {
+    return {
+      imageBase64: image.toPNG().toString("base64"),
+      cropped: false,
+      windowTitle: info.windowTitle,
+    };
+  }
+  return {
+    imageBase64: cropped.toPNG().toString("base64"),
+    cropped: true,
+    windowTitle: info.windowTitle,
+  };
+}
+
+function getAutofillScriptPath() {
+  return resolveUnpackedPath(path.join(__dirname, "autofill-text.ps1"));
+}
+
+async function autofillAnswer(args = {}) {
+  const text = String(args.text || "").trimEnd().slice(0, 20000);
+  if (!text.trim()) {
+    return { ok: false, method: null, appended: false, error: "There is no answer to fill yet." };
+  }
+  if (process.platform !== "win32") {
+    return { ok: false, method: null, appended: false, error: "Autofill is only available on Windows in this version." };
+  }
+  const mode = args.mode === "remembered" ? "remembered" : "focused";
+  let windowHandle = Number(args.windowHandle || 0);
+  if (mode === "remembered" && !windowHandle) {
+    windowHandle = Number(lastExternalTargetWindow?.windowHandle || 0);
+    if (!windowHandle) {
+      const info = await getTargetWindowInfo();
+      windowHandle = Number(info?.windowHandle || 0);
+    }
+  }
+  const config = {
+    text,
+    mode,
+    windowHandle,
+    excludeProcessId: process.pid,
+    appName: app.getName() || "Ai.Intvra",
+  };
+  const command = `. ${quotePowerShellSingle(
+    getAutofillScriptPath()
+  )}; Invoke-PhantomAutofill`;
+  try {
+    const raw = await runPowerShell(command, 12000, JSON.stringify(config));
+    const parsed = JSON.parse(raw);
+    return {
+      ok: Boolean(parsed.ok),
+      method: parsed.method || null,
+      appended: Boolean(parsed.appended),
+      error: parsed.error ? String(parsed.error) : null,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      method: null,
+      appended: false,
+      error: error?.message ? String(error.message) : "Autofill failed.",
+    };
+  }
 }
 
 function getAppSettingsPath() {
@@ -1960,10 +2480,142 @@ const defaultPrompts = [
   },
 ];
 
+
+// ---- Auto-update (electron-updater, GitHub Releases) ----
+// Only the packaged NSIS/DMG builds can self-update. Dev runs and the
+// portable Windows build report "unsupported" so the UI can say so plainly.
+let autoUpdaterInstance = null;
+let updateStatus = { state: "idle", manual: false };
+let updateCheckTimer = null;
+
+function setUpdateStatus(next) {
+  updateStatus = { ...updateStatus, ...next, currentVersion: app.getVersion() };
+  emitToAll("update-status", updateStatus);
+  return updateStatus;
+}
+
+function getAutoUpdater() {
+  if (autoUpdaterInstance) return autoUpdaterInstance;
+  const { autoUpdater } = require("electron-updater");
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on("checking-for-update", () =>
+    setUpdateStatus({ state: "checking", error: null })
+  );
+  autoUpdater.on("update-available", (info) =>
+    setUpdateStatus({
+      state: "available",
+      version: info?.version || null,
+      releaseNotes:
+        typeof info?.releaseNotes === "string" ? info.releaseNotes : null,
+      percent: null,
+      error: null,
+    })
+  );
+  autoUpdater.on("update-not-available", () =>
+    setUpdateStatus({ state: "not-available", version: null, error: null })
+  );
+  autoUpdater.on("download-progress", (progress) =>
+    setUpdateStatus({
+      state: "downloading",
+      percent: Math.round(progress?.percent || 0),
+    })
+  );
+  autoUpdater.on("update-downloaded", (info) =>
+    setUpdateStatus({
+      state: "downloaded",
+      version: info?.version || updateStatus.version || null,
+      percent: 100,
+      error: null,
+    })
+  );
+  autoUpdater.on("error", (error) =>
+    setUpdateStatus({
+      state: "error",
+      error: error?.message ? String(error.message) : "Update check failed",
+    })
+  );
+  autoUpdaterInstance = autoUpdater;
+  return autoUpdaterInstance;
+}
+
+function updateUnsupportedReason() {
+  if (!app.isPackaged) return "dev";
+  if (process.env.PORTABLE_EXECUTABLE_DIR) return "portable";
+  return null;
+}
+
+async function checkForUpdates(manual) {
+  const reason = updateUnsupportedReason();
+  if (reason) {
+    return setUpdateStatus({ state: "unsupported", reason, manual: Boolean(manual) });
+  }
+  updateStatus = { ...updateStatus, manual: Boolean(manual) };
+  try {
+    await getAutoUpdater().checkForUpdates();
+  } catch (error) {
+    // The "error" event also fires; keep the status either way.
+    setUpdateStatus({
+      state: "error",
+      error: error?.message ? String(error.message) : "Update check failed",
+    });
+  }
+  return updateStatus;
+}
+
+async function downloadUpdate() {
+  const reason = updateUnsupportedReason();
+  if (reason) return setUpdateStatus({ state: "unsupported", reason });
+  try {
+    setUpdateStatus({ state: "downloading", percent: 0, error: null });
+    await getAutoUpdater().downloadUpdate();
+  } catch (error) {
+    setUpdateStatus({
+      state: "error",
+      error: error?.message ? String(error.message) : "Update download failed",
+    });
+  }
+  return updateStatus;
+}
+
+function installUpdate() {
+  const reason = updateUnsupportedReason();
+  if (reason) return setUpdateStatus({ state: "unsupported", reason });
+  try {
+    app.isQuitting = true;
+    getAutoUpdater().quitAndInstall(false, true);
+  } catch (error) {
+    setUpdateStatus({
+      state: "error",
+      error: error?.message ? String(error.message) : "Update install failed",
+    });
+  }
+  return updateStatus;
+}
+
+function scheduleUpdateChecks() {
+  if (updateUnsupportedReason()) return;
+  // First check shortly after launch, then every 6 hours. Background
+  // failures only set status; the renderer hides non-manual errors.
+  setTimeout(() => void checkForUpdates(false), 10_000);
+  updateCheckTimer = setInterval(
+    () => void checkForUpdates(false),
+    6 * 60 * 60 * 1000
+  );
+}
+
 async function handleInvoke(command, args = {}) {
   switch (command) {
     case "get_app_version":
       return app.getVersion();
+    case "check_for_updates":
+      return checkForUpdates(true);
+    case "download_update":
+      return downloadUpdate();
+    case "install_update":
+      return installUpdate();
+    case "get_update_status":
+      return { ...updateStatus, currentVersion: app.getVersion() };
     case "auth_get_state":
       return auth.getState({ refresh: args.refresh !== false });
     case "auth_refresh":
@@ -1980,6 +2632,15 @@ async function handleInvoke(command, args = {}) {
     case "set_window_height":
       resizeMainWindow(args.height);
       return null;
+    case "hide_overlay":
+      hideOverlayWindows();
+      return null;
+    case "set_overlay_collapsed":
+      return setOverlayCollapsed(args.collapsed);
+    case "set_overlay_labels":
+      return applyOverlayLabels(args.enabled);
+    case "toggle_response_window_expanded":
+      return toggleResponseWindowExpanded();
     case "open_dashboard":
       showDashboard();
       return null;
@@ -2091,6 +2752,10 @@ async function handleInvoke(command, args = {}) {
       return extractAccessibilityText(args);
     case "ocr_extract_text":
       return enqueueOcrExtraction(args);
+    case "capture_target_window":
+      return captureTargetWindowBase64();
+    case "autofill_answer":
+      return autofillAnswer(args);
     case "fetch_models":
       return defaultModels;
     case "fetch_prompts":
@@ -2104,6 +2769,10 @@ async function handleInvoke(command, args = {}) {
       return { success: true, data: [], total_tokens_used: 0 };
     case "capture_to_base64":
     case "capture_screenshot":
+      if (args.cropToTargetWindow) {
+        const capture = await captureTargetWindowBase64();
+        return capture.imageBase64;
+      }
       return captureDisplayBase64(getTargetDisplayForMainWindow());
     case "start_screen_capture":
       await startSelectionCapture();
@@ -2246,6 +2915,7 @@ app.whenReady().then(async () => {
   createMainWindow();
   createDashboardWindow();
   setupTray();
+  scheduleUpdateChecks();
   // Signed-out users land on the dashboard's sign-in screen.
   if (!(await auth.getState({ refresh: false })).user) showDashboard();
   await getDb();

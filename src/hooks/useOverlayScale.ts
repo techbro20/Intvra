@@ -11,6 +11,9 @@ export type OverlayScaleInfo = {
   collapsedHeight: number;
   expandedHeight: number;
   responseHeight: number;
+  labelsEnabled: boolean;
+  pillWidth: number;
+  pillHeight: number;
 };
 
 const defaultOverlayScaleInfo: OverlayScaleInfo = {
@@ -22,6 +25,9 @@ const defaultOverlayScaleInfo: OverlayScaleInfo = {
   collapsedHeight: 52,
   expandedHeight: 720,
   responseHeight: 560,
+  labelsEnabled: true,
+  pillWidth: 120,
+  pillHeight: 40,
 };
 
 export function useOverlayScale() {

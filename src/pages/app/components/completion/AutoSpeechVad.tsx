@@ -23,7 +23,8 @@ const AutoSpeechVADInternal = ({
   microphoneDeviceId,
 }: AutoSpeechVADProps) => {
   const [isTranscribing, setIsTranscribing] = useState(false);
-  const { selectedSttProvider, allSttProviders } = useApp();
+  const { selectedSttProvider, allSttProviders, customizable } = useApp();
+  const labelsEnabled = customizable.overlayLabels?.isEnabled ?? true;
 
   const audioConstraints: MediaTrackConstraints =
     microphoneDeviceId && microphoneDeviceId !== "default"
@@ -129,7 +130,8 @@ const AutoSpeechVADInternal = ({
             setEnableVAD(true);
           }
         }}
-        className="phantom-icon-button"
+        className={`phantom-icon-button ${labelsEnabled ? "phantom-command-button" : ""}`}
+        title="Voice input (Ctrl+Shift+A)"
       >
         {isTranscribing ? (
           <LoaderCircleIcon className="h-4 w-4 animate-spin text-green-500" />
@@ -140,6 +142,7 @@ const AutoSpeechVADInternal = ({
         ) : (
           <MicIcon className="h-4 w-4" />
         )}
+        {labelsEnabled ? <span className="phantom-command-label">Voice</span> : null}
       </Button>
     </>
   );

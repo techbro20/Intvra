@@ -1,15 +1,20 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import {
   AlertTriangleIcon,
   BrainCircuitIcon,
   CheckCircle2Icon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CopyIcon,
   FileTextIcon,
   GripIcon,
   ImageIcon,
   Loader2,
+  Maximize2Icon,
+  Minimize2Icon,
   PinIcon,
+  ClipboardPasteIcon,
   RefreshCwIcon,
   SendHorizontalIcon,
   SparklesIcon,
@@ -56,6 +61,41 @@ function getCaptureStatus(notice: string | null) {
   if (!notice) return null;
 
   const normalized = notice.toLowerCase();
+
+  if (normalized.includes("read active window text")) {
+    return {
+      label: normalized.includes("trimmed")
+        ? "Window text sent - trimmed"
+        : "Window text sent",
+      className: "is-ultra",
+      Icon: SparklesIcon,
+      isAnimated: false,
+    };
+  }
+
+  if (normalized.includes("read the screen via ocr") || normalized.includes("read screen via ocr")) {
+    return {
+      label: normalized.includes("trimmed")
+        ? "OCR text sent · trimmed"
+        : "OCR text sent · no image",
+      className: "is-ocr",
+      Icon: FileTextIcon,
+      isAnimated: false,
+    };
+  }
+
+  if (
+    normalized.includes("sent the active-window screenshot") ||
+    normalized.includes("sent the screen screenshot") ||
+    normalized.includes("sent screenshot image")
+  ) {
+    return {
+      label: "Screenshot image sent",
+      className: "is-fallback",
+      Icon: ImageIcon,
+      isAnimated: false,
+    };
+  }
 
   if (normalized.includes("ultra instinct mode captured")) {
     return {
@@ -217,6 +257,14 @@ function getActivityLabel(activity: AIResponseActivity) {
 export function ResponseOverlayWindow() {
   const [state, setState] = useState<ResponseWindowState>(emptyState);
   const [followUp, setFollowUp] = useState("");
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+  const [fillStatus, setFillStatus] = useState<string | null>(null);
+  const [isFilling, setIsFilling] = useState(false);
+  const scrollWrapRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
+  const wasLoadingRef = useRef(false);
   const { metrics: overlayMetrics } = useOverlayScale();
   const captureStatus = getCaptureStatus(state.notice);
   const latestActivities = (state.activities || [])
@@ -231,6 +279,26 @@ export function ResponseOverlayWindow() {
     : state.isLoading
     ? "Streaming"
     : "Ready";
+
+  // Earlier messages in chronological order, excluding the current
+  // exchange (its prompt and answer are already shown as the response).
+  const sortedHistory = [...(state.conversationHistory || [])].sort(
+    (a, b) => a.timestamp - b.timestamp
+  );
+  let earlierMessages = sortedHistory;
+  if (!state.isLoading && state.response) {
+    for (let i = sortedHistory.length - 1; i >= 0; i -= 1) {
+      if (
+        sortedHistory[i].role === "assistant" &&
+        sortedHistory[i].content === state.response
+      ) {
+        const end =
+          i > 0 && sortedHistory[i - 1].role === "user" ? i - 1 : i;
+        earlierMessages = sortedHistory.slice(0, end);
+        break;
+      }
+    }
+  }
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -265,10 +333,124 @@ export function ResponseOverlayWindow() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    listen<boolean>("response-window-expanded-changed", (event) => {
+      setIsExpanded(Boolean(event.payload));
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
+  const getViewport = useCallback(() => {
+    return scrollWrapRef.current?.querySelector(
+      "[data-radix-scroll-area-viewport]"
+    ) as HTMLElement | null;
+  }, []);
+
+  const scrollToLatest = useCallback(() => {
+    const viewport = getViewport();
+    if (!viewport) return;
+    stickToBottomRef.current = true;
+    setShowJumpToLatest(false);
+    viewport.scrollTo({ top: viewport.scrollHeight, behavior: "smooth" });
+  }, [getViewport]);
+
+  // Track whether the user is stuck to the bottom; scrolling up pauses
+  // auto-scroll and reveals the jump button instead.
+  useEffect(() => {
+    const viewport = getViewport();
+    if (!viewport) return;
+    const onScroll = () => {
+      const distanceFromBottom =
+        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      const stuck = distanceFromBottom <= 48;
+      stickToBottomRef.current = stuck;
+      setShowJumpToLatest(
+        !stuck && viewport.scrollHeight > viewport.clientHeight + 80
+      );
+    };
+    viewport.addEventListener("scroll", onScroll, { passive: true });
+    return () => viewport.removeEventListener("scroll", onScroll);
+  }, [getViewport]);
+
+  // Stick to the bottom while streaming, unless the user scrolled up.
+  useEffect(() => {
+    if (state.isLoading && !wasLoadingRef.current) {
+      stickToBottomRef.current = true;
+      setShowJumpToLatest(false);
+    }
+    wasLoadingRef.current = state.isLoading;
+
+    const viewport = getViewport();
+    if (!viewport) return;
+    if (stickToBottomRef.current) {
+      const frame = requestAnimationFrame(() => {
+        viewport.scrollTo({ top: viewport.scrollHeight });
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    if (viewport.scrollHeight > viewport.clientHeight + 80) {
+      setShowJumpToLatest(true);
+    }
+  }, [state.response, state.isLoading, historyOpen, getViewport]);
+
+  const toggleExpanded = async () => {
+    try {
+      const result = await invoke<{ expanded: boolean }>(
+        "toggle_response_window_expanded"
+      );
+      setIsExpanded(Boolean(result?.expanded));
+    } catch (error) {
+      console.error("Failed to toggle response window size:", error);
+    }
+  };
+
   const copyContent = async () => {
     const content = state.response || state.notice || state.error || "";
     if (!content) return;
     await navigator.clipboard.writeText(content);
+  };
+
+  const fillAnswer = async () => {
+    const answer = state.response.trim();
+    if (!answer || state.isLoading || isFilling) return;
+    setIsFilling(true);
+    setFillStatus(null);
+    try {
+      const result = await invoke<{
+        ok: boolean;
+        method: string | null;
+        appended: boolean;
+        error: string | null;
+      }>("autofill_answer", { text: answer, mode: "remembered" });
+      if (result.ok) {
+        setFillStatus(
+          result.appended
+            ? "Filled — appended after existing text."
+            : "Filled the target field."
+        );
+      } else {
+        try {
+          await navigator.clipboard.writeText(answer);
+        } catch {}
+        setFillStatus(
+          `${result.error || "Autofill failed."} Answer copied — click the field and paste, or press Ctrl+Shift+F there.`
+        );
+      }
+    } catch (error) {
+      try {
+        await navigator.clipboard.writeText(answer);
+      } catch {}
+      setFillStatus(
+        `Autofill failed${error instanceof Error ? `: ${error.message}` : ""}. Answer copied — click the field and paste, or press Ctrl+Shift+F there.`
+      );
+    } finally {
+      setIsFilling(false);
+    }
   };
 
   const submitFollowUp = async (event: FormEvent<HTMLFormElement>) => {
@@ -384,6 +566,29 @@ export function ResponseOverlayWindow() {
             <Button
               size="icon"
               variant="ghost"
+              onClick={toggleExpanded}
+              className="phantom-icon-button"
+              title={isExpanded ? "Restore response size" : "Expand response"}
+            >
+              {isExpanded ? <Minimize2Icon /> : <Maximize2Icon />}
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={fillAnswer}
+              disabled={!state.response.trim() || state.isLoading || isFilling}
+              className="phantom-fill-button"
+              title="Fill the answer into the target field. Best: click into the field in the other app, then press Ctrl+Shift+F."
+            >
+              {isFilling ? (
+                <Loader2 className="animate-spin" />
+              ) : (
+                <ClipboardPasteIcon />
+              )}
+              <span>Fill</span>
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
               onClick={copyContent}
               className="phantom-icon-button"
               title="Copy response"
@@ -402,63 +607,99 @@ export function ResponseOverlayWindow() {
           </div>
         </div>
 
-        <ScrollArea className="phantom-response-scroll is-native">
-          <div className="phantom-response-body">
-            {state.error && (
-              <div className="phantom-message is-error">
-                <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" />
-                <div>
-                  <strong>Error</strong>
-                  <p>{state.error}</p>
-                </div>
-              </div>
-            )}
-            {state.isLoading && (
-              <div className="phantom-message is-loading">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Generating response...</span>
-              </div>
-            )}
-            {state.response && (
-              <div className="phantom-markdown-shell">
-                <Markdown>{state.response}</Markdown>
-              </div>
-            )}
-
-            {state.keepEngaged && state.conversationHistory.length > 1 && (
-              <div className="space-y-3 pt-3">
-                {[...state.conversationHistory]
-                  .sort((a, b) => b.timestamp - a.timestamp)
-                  .map((message, index) => {
-                    if (!state.isLoading && index === 0) {
-                      return null;
-                    }
-                    return (
-                      <div
-                        key={message.id}
-                        className={`phantom-history-item ${
-                          message.role === "user" ? "is-user" : "is-assistant"
-                        }`}
-                      >
-                        <div className="mb-2 flex items-center gap-2">
-                          <span className="text-xs font-medium text-muted-foreground uppercase">
-                            {message.role === "user" ? "You" : "AI"}
-                          </span>
-                          <span className="text-xs text-muted-foreground">
-                            {new Date(message.timestamp).toLocaleTimeString([], {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}
-                          </span>
+        <div className="phantom-response-scroll-wrap" ref={scrollWrapRef}>
+          <ScrollArea className="phantom-response-scroll is-native">
+            <div className="phantom-response-body">
+              {earlierMessages.length > 0 && (
+                <div className="pb-3">
+                  <button
+                    type="button"
+                    className="phantom-history-toggle"
+                    onClick={() => setHistoryOpen((open) => !open)}
+                    aria-expanded={historyOpen}
+                  >
+                    {historyOpen ? (
+                      <ChevronDownIcon className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRightIcon className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      Earlier messages ({earlierMessages.length})
+                    </span>
+                  </button>
+                  {historyOpen && (
+                    <div className="space-y-3 pt-3">
+                      {earlierMessages.map((message) => (
+                        <div
+                          key={message.id}
+                          className={`phantom-history-item ${
+                            message.role === "user"
+                              ? "is-user"
+                              : "is-assistant"
+                          }`}
+                        >
+                          <div className="mb-2 flex items-center gap-2">
+                            <span className="text-xs font-medium text-muted-foreground uppercase">
+                              {message.role === "user" ? "You" : "AI"}
+                            </span>
+                            <span className="text-xs text-muted-foreground">
+                              {new Date(message.timestamp).toLocaleTimeString(
+                                [],
+                                {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                }
+                              )}
+                            </span>
+                          </div>
+                          <Markdown>{message.content}</Markdown>
                         </div>
-                        <Markdown>{message.content}</Markdown>
-                      </div>
-                    );
-                  })}
-              </div>
-            )}
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {state.error && (
+                <div className="phantom-message is-error">
+                  <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" />
+                  <div>
+                    <strong>Error</strong>
+                    <p>{state.error}</p>
+                  </div>
+                </div>
+              )}
+              {state.isLoading && (
+                <div className="phantom-message is-loading">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Generating response...</span>
+                </div>
+              )}
+              {state.response && (
+                <div className="phantom-markdown-shell">
+                  <Markdown>{state.response}</Markdown>
+                </div>
+              )}
+            </div>
+          </ScrollArea>
+
+          {showJumpToLatest && (
+            <button
+              type="button"
+              className="phantom-jump-to-latest"
+              onClick={scrollToLatest}
+            >
+              <ChevronDownIcon className="h-3.5 w-3.5" />
+              <span>Jump to latest</span>
+            </button>
+          )}
+        </div>
+
+        {fillStatus ? (
+          <div className="phantom-fill-status" role="status">
+            {fillStatus}
           </div>
-        </ScrollArea>
+        ) : null}
 
         <form
           className="phantom-response-followup"

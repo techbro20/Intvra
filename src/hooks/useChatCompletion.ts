@@ -602,6 +602,26 @@ export const useChatCompletion = (
         return;
       }
 
+      if (payload.kind === "image") {
+        const attachedFile: AttachedFile = {
+          id: Date.now().toString(),
+          name: `window_${Date.now()}.png`,
+          type: "image/png",
+          base64: payload.imageBase64,
+          size: payload.imageBase64.length,
+        };
+        if (prompt) {
+          await submit(prompt, [attachedFile], []);
+          return;
+        }
+        setState((prev) => ({
+          ...prev,
+          attachedFiles: [...prev.attachedFiles, attachedFile],
+          error: null,
+        }));
+        return;
+      }
+
       if (prompt) {
         await submit(prompt, [], [payload.context]);
         return;

@@ -5,6 +5,8 @@ import {
   AutostartToggle,
   ConversationStorage,
   DeleteChats,
+  OverlayLabelsToggle,
+  AppUpdates,
 } from "./components";
 import { useSettings } from "@/hooks";
 import { PageLayout } from "@/layouts";
@@ -28,6 +30,12 @@ const Settings = () => {
 
       {/* Always On Top Toggle */}
       <AlwaysOnTopToggle />
+
+      {/* Overlay Labels Toggle */}
+      <OverlayLabelsToggle />
+
+      {/* App Updates */}
+      <AppUpdates />
 
       {/* Conversation Storage */}
       <ConversationStorage />

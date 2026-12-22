@@ -15,6 +15,9 @@ export interface CustomizableState {
   cursor: {
     type: CursorType;
   };
+  overlayLabels: {
+    isEnabled: boolean;
+  };
 }
 
 export const DEFAULT_CUSTOMIZABLE_STATE: CustomizableState = {
@@ -22,6 +25,7 @@ export const DEFAULT_CUSTOMIZABLE_STATE: CustomizableState = {
   alwaysOnTop: { isEnabled: true },
   autostart: { isEnabled: true },
   cursor: { type: "invisible" },
+  overlayLabels: { isEnabled: true },
 };
 
 /**
@@ -42,6 +46,10 @@ export const getCustomizableState = (): CustomizableState => {
         parsedState.alwaysOnTop || DEFAULT_CUSTOMIZABLE_STATE.alwaysOnTop,
       autostart: parsedState.autostart || DEFAULT_CUSTOMIZABLE_STATE.autostart,
       cursor: parsedState.cursor || DEFAULT_CUSTOMIZABLE_STATE.cursor,
+      overlayLabels:
+        typeof parsedState.overlayLabels?.isEnabled === "boolean"
+          ? { isEnabled: parsedState.overlayLabels.isEnabled }
+          : DEFAULT_CUSTOMIZABLE_STATE.overlayLabels,
     };
   } catch (error) {
     console.error("Failed to get customizable state:", error);
@@ -88,6 +96,16 @@ export const updateAlwaysOnTop = (isEnabled: boolean): CustomizableState => {
 export const updateCursorType = (type: CursorType): CustomizableState => {
   const currentState = getCustomizableState();
   const newState = { ...currentState, cursor: { type } };
+  setCustomizableState(newState);
+  return newState;
+};
+
+/**
+ * Update overlay command labels state
+ */
+export const updateOverlayLabels = (isEnabled: boolean): CustomizableState => {
+  const currentState = getCustomizableState();
+  const newState = { ...currentState, overlayLabels: { isEnabled } };
   setCustomizableState(newState);
   return newState;
 };

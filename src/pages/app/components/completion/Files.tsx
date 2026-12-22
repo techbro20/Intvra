@@ -19,7 +19,8 @@ export const Files = ({
   isFilesPopoverOpen,
   setIsFilesPopoverOpen,
 }: UseCompletionReturn) => {
-  const { supportsImages } = useApp();
+  const { supportsImages, customizable } = useApp();
+  const labelsEnabled = customizable.overlayLabels?.isEnabled ?? true;
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleAddMoreClick = () => {
@@ -44,7 +45,7 @@ export const Files = ({
               }
             }}
             disabled={isLoading || !supportsImages}
-            className="phantom-icon-button"
+            className={`phantom-icon-button ${labelsEnabled ? "phantom-command-button" : ""}`}
             title={
               supportsImages
                 ? "Attach image"
@@ -52,6 +53,7 @@ export const Files = ({
             }
           >
             <ImagePlusIcon className="h-4 w-4" />
+            {labelsEnabled ? <span className="phantom-command-label">Image</span> : null}
           </Button>
         </PopoverTrigger>
 

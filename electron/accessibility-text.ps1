@@ -59,6 +59,8 @@ function Invoke-PhantomAccessibilityText {
     $cache.Add($AE::IsOffscreenProperty)
     $cache.Add($AE::ControlTypeProperty)
     $cache.Add($AE::ProcessIdProperty)
+    $cache.Add($AE::BoundingRectangleProperty)
+    $cache.Add($AE::NativeWindowHandleProperty)
     $cache.Add([System.Windows.Automation.ValuePattern]::ValueProperty)
     $cache.Add([System.Windows.Automation.TextPattern]::Pattern)
     $cache.TreeScope = [System.Windows.Automation.TreeScope]::Element
@@ -82,19 +84,23 @@ function Invoke-PhantomAccessibilityText {
       if (Get-Cached $Element $AE::IsOffscreenProperty) { return $false }
       $title = [string](Get-Cached $Element $AE::NameProperty)
       if ([string]::IsNullOrWhiteSpace($title)) { return $false }
+      # Only the app's own exact window title is excluded; a browser page or
+      # document that merely mentions Ai.Intvra must still be readable.
       if (
         -not [string]::IsNullOrWhiteSpace($excludedTitleFragment) -and
-        $title.IndexOf($excludedTitleFragment, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+        $title.Trim().Equals($excludedTitleFragment.Trim(), [System.StringComparison]::OrdinalIgnoreCase)
       ) {
         return $false
       }
       return $true
     }
 
+    $script:focusedElement = $null
     function Get-TargetWindow {
       # The top-level ancestor of the focused element is the foreground window.
       try {
         $element = $AE::FocusedElement
+        $script:focusedElement = $element
         $topLevel = $null
         while ($element -and -not $element.Equals($rootElement)) {
           $topLevel = $element
@@ -131,6 +137,18 @@ function Invoke-PhantomAccessibilityText {
 
     $windowTitle = [string](Get-Cached $targetWindow $AE::NameProperty)
     $windowProcessId = [int](Get-Cached $targetWindow $AE::ProcessIdProperty)
+    $windowHandle = 0
+    try { $windowHandle = [int](Get-Cached $targetWindow $AE::NativeWindowHandleProperty) } catch {}
+    $windowBounds = $null
+    try {
+      $rect = Get-Cached $targetWindow $AE::BoundingRectangleProperty
+      if ($rect -and -not $rect.IsEmpty) {
+        $windowBounds = @{
+          x = [int]$rect.X; y = [int]$rect.Y
+          width = [int]$rect.Width; height = [int]$rect.Height
+        }
+      }
+    } catch {}
 
     $texts = New-Object "System.Collections.Generic.List[string]"
     $seen = New-Object "System.Collections.Generic.HashSet[string]"
@@ -194,17 +212,94 @@ function Invoke-PhantomAccessibilityText {
       return $false
     }
 
+    # Priority traversal: document/edit/text content first, large panes next,
+    # generic elements after that, and navigation chrome (menus, toolbars,
+    # tabs, buttons) last, so the element/time/char budgets are spent on the
+    # main content instead of the window frame around it.
+    $textType = [System.Windows.Automation.ControlType]::Text
+    $paneType = [System.Windows.Automation.ControlType]::Pane
+    $groupType = [System.Windows.Automation.ControlType]::Group
+    $chromeTypes = @(
+      [System.Windows.Automation.ControlType]::Menu,
+      [System.Windows.Automation.ControlType]::MenuBar,
+      [System.Windows.Automation.ControlType]::MenuItem,
+      [System.Windows.Automation.ControlType]::ToolBar,
+      [System.Windows.Automation.ControlType]::Tab,
+      [System.Windows.Automation.ControlType]::TabItem,
+      [System.Windows.Automation.ControlType]::Button,
+      [System.Windows.Automation.ControlType]::TitleBar,
+      [System.Windows.Automation.ControlType]::StatusBar,
+      [System.Windows.Automation.ControlType]::ScrollBar
+    )
+
+    function Get-ElementPriority {
+      param($Element)
+      $controlType = Get-Cached $Element $AE::ControlTypeProperty
+      if ($controlType -eq $documentType -or $controlType -eq $editType -or $controlType -eq $textType) {
+        return 0
+      }
+      if ($chromeTypes -contains $controlType) { return 3 }
+      if ($controlType -eq $paneType -or $controlType -eq $groupType) {
+        try {
+          $rect = Get-Cached $Element $AE::BoundingRectangleProperty
+          if ($rect -and ($rect.Width * $rect.Height) -ge 120000) { return 1 }
+        } catch {}
+        return 2
+      }
+      return 2
+    }
+
+    $buckets = @(
+      (New-Object "System.Collections.Generic.Queue[object]"),
+      (New-Object "System.Collections.Generic.Queue[object]"),
+      (New-Object "System.Collections.Generic.Queue[object]"),
+      (New-Object "System.Collections.Generic.Queue[object]")
+    )
+    $visited = New-Object "System.Collections.Generic.HashSet[string]"
+    function Add-ToBucket {
+      param($Element)
+      if (-not $Element) { return }
+      try {
+        $runtimeId = ($Element.GetRuntimeId() -join ".")
+        if ($runtimeId -and -not $visited.Add($runtimeId)) { return }
+      } catch {}
+      $buckets[(Get-ElementPriority $Element)].Enqueue($Element)
+    }
+
+    # Seed with the focused element subtree first (where the user is looking),
+    # then the whole window. Dedupe by RuntimeId prevents double reads.
+    if ($script:focusedElement) {
+      try {
+        $focusedTop = $script:focusedElement
+        $cursor = $script:focusedElement
+        while ($cursor -and -not $cursor.Equals($rootElement)) {
+          $focusedTop = $cursor
+          $cursor = $walker.GetParent($cursor)
+        }
+        if ($focusedTop -and $focusedTop.Equals($targetWindow)) {
+          $buckets[0].Enqueue($script:focusedElement.GetUpdatedCache($cache))
+          try {
+            $runtimeId = ($script:focusedElement.GetRuntimeId() -join ".")
+            if ($runtimeId) { [void]$visited.Add($runtimeId) }
+          } catch {}
+        }
+      } catch {}
+    }
+    Add-ToBucket $targetWindow
+
     $elementCount = 0
-    $queue = New-Object "System.Collections.Generic.Queue[object]"
-    $queue.Enqueue($targetWindow)
-    while ($queue.Count -gt 0) {
+    while ($true) {
       if ($script:truncated -or $elementCount -ge $maxElements) { break }
       if ($stopwatch.ElapsedMilliseconds -ge $timeBudgetMs) {
         $script:timedOut = $true
         break
       }
+      $element = $null
+      foreach ($bucket in $buckets) {
+        if ($bucket.Count -gt 0) { $element = $bucket.Dequeue(); break }
+      }
+      if (-not $element) { break }
 
-      $element = $queue.Dequeue()
       $elementCount++
       if (Get-Cached $element $AE::IsOffscreenProperty) { continue }
 
@@ -218,7 +313,7 @@ function Invoke-PhantomAccessibilityText {
       try {
         $child = $walker.GetFirstChild($element, $cache)
         while ($child) {
-          $queue.Enqueue($child)
+          Add-ToBucket $child
           $child = $walker.GetNextSibling($child, $cache)
         }
       } catch {
@@ -235,6 +330,9 @@ function Invoke-PhantomAccessibilityText {
       text = $joined;
       windowTitle = $windowTitle;
       processId = $windowProcessId;
+      windowHandle = $windowHandle;
+      bounds = $windowBounds;
+      charCount = $joined.Length;
       elementCount = $elementCount;
       truncated = $isPartial;
       error = $null;
@@ -248,5 +346,89 @@ function Invoke-PhantomAccessibilityText {
       truncated = $false;
       error = $_.Exception.Message;
     }
+  }
+}
+
+# Lightweight target-window lookup (bounds/title/handle) for cropped capture
+# and remembered autofill targets, without walking the whole UIA tree.
+function Invoke-PhantomTargetWindow {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$ConfigJson
+  )
+
+  try {
+    $config = $ConfigJson | ConvertFrom-Json
+    $excludeProcessIds = New-Object "System.Collections.Generic.HashSet[int]"
+    if ($config.excludeProcessId) {
+      [void]$excludeProcessIds.Add([int]$config.excludeProcessId)
+    }
+    $appName = ""
+    if ($config.appName) { $appName = [string]$config.appName }
+
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+    $AE = [System.Windows.Automation.AutomationElement]
+    $rootElement = $AE::RootElement
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+
+    function Test-TargetCandidate {
+      param($Element)
+      if (-not $Element) { return $false }
+      try {
+        if ($excludeProcessIds.Contains([int]$Element.Current.ProcessId)) { return $false }
+        if ($Element.Current.IsOffscreen) { return $false }
+        $title = [string]$Element.Current.Name
+        if ([string]::IsNullOrWhiteSpace($title)) { return $false }
+        if ($appName -and $title.Trim().Equals($appName.Trim(), [System.StringComparison]::OrdinalIgnoreCase)) {
+          return $false
+        }
+        return $true
+      } catch {
+        return $false
+      }
+    }
+
+    $target = $null
+    try {
+      $element = $AE::FocusedElement
+      $topLevel = $null
+      while ($element -and -not $element.Equals($rootElement)) {
+        $topLevel = $element
+        $element = $walker.GetParent($element)
+      }
+      if ($topLevel -and (Test-TargetCandidate $topLevel)) { $target = $topLevel }
+    } catch {
+    }
+
+    if (-not $target) {
+      $window = $walker.GetFirstChild($rootElement)
+      while ($window) {
+        if (Test-TargetCandidate $window) { $target = $window; break }
+        $window = $walker.GetNextSibling($window)
+      }
+    }
+
+    if (-not $target) {
+      @{ found = $false; error = "No active external window was found." } |
+        ConvertTo-Json -Compress -Depth 4
+      return
+    }
+
+    $rect = $target.Current.BoundingRectangle
+    @{
+      found = $true;
+      windowTitle = [string]$target.Current.Name;
+      processId = [int]$target.Current.ProcessId;
+      windowHandle = [int]$target.Current.NativeWindowHandle;
+      bounds = @{
+        x = [int]$rect.X; y = [int]$rect.Y
+        width = [int]$rect.Width; height = [int]$rect.Height
+      };
+      error = $null;
+    } | ConvertTo-Json -Compress -Depth 4
+  } catch {
+    @{ found = $false; error = $_.Exception.Message } |
+      ConvertTo-Json -Compress -Depth 4
   }
 }
