@@ -6,9 +6,9 @@ import {
   Button,
   ScrollArea,
 } from "@/components";
-import { PaperclipIcon, XIcon, PlusIcon, TrashIcon } from "lucide-react";
+import { PaperclipIcon, FileTextIcon, XIcon, PlusIcon, TrashIcon } from "lucide-react";
 import { MAX_FILES } from "@/config";
-import { useApp } from "@/contexts";
+import { FILE_UPLOAD_ACCEPT, isImageFile } from "@/lib/file-extract";
 
 interface ChatFilesProps {
   attachedFiles: any[];
@@ -31,7 +31,6 @@ export const ChatFiles = ({
   setIsFilesPopoverOpen,
   disabled,
 }: ChatFilesProps) => {
-  const { supportsImages } = useApp();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleAddMoreClick = () => {
@@ -58,11 +57,7 @@ export const ChatFiles = ({
             }}
             disabled={isLoading || disabled}
             className="size-7 lg:size-9 rounded-lg lg:rounded-xl"
-            title={
-              supportsImages
-                ? "Attach images"
-                : "Image upload not supported by current AI provider"
-            }
+            title="Attach image, PDF, DOCX, CSV, ZIP or text file"
           >
             <PaperclipIcon className="size-3 lg:size-4" />
           </Button>
@@ -84,7 +79,7 @@ export const ChatFiles = ({
           >
             <div className="flex items-center justify-between px-4 py-2 border-b bg-muted/30">
               <h3 className="font-semibold text-sm select-none">
-                Attached Images ({attachedFiles.length}/{MAX_FILES})
+                Attached Files ({attachedFiles.length}/{MAX_FILES})
               </h3>
               <Button
                 size="icon"
@@ -98,7 +93,6 @@ export const ChatFiles = ({
             </div>
 
             <ScrollArea className="p-4" style={{ height: "320px" }}>
-              {/* Grid layout based on number of images */}
               <div
                 className={`gap-3 ${
                   attachedFiles.length <= 2
@@ -111,11 +105,20 @@ export const ChatFiles = ({
                     key={file.id}
                     className="relative group border rounded-lg overflow-hidden bg-muted/20"
                   >
-                    <img
-                      src={`data:${file.type};base64,${file.base64}`}
-                      alt={file.name}
-                      className={`w-32 object-cover h-32`}
-                    />
+                    {isImageFile(file) && file.base64 ? (
+                      <img
+                        src={`data:${file.type};base64,${file.base64}`}
+                        alt={file.name}
+                        className={`w-32 object-cover h-32`}
+                      />
+                    ) : (
+                      <div className="flex h-32 w-32 flex-col items-center justify-center gap-2 p-3 text-center">
+                        <FileTextIcon className="h-8 w-8" />
+                        <div className="text-[11px] leading-tight text-muted-foreground">
+                          {file.extractionNote || "Document"}
+                        </div>
+                      </div>
+                    )}
 
                     {/* File info overlay */}
                     <div className="absolute bottom-0 left-0 right-0 bg-black/70 text-white p-2 text-xs">
@@ -131,7 +134,7 @@ export const ChatFiles = ({
                       variant="default"
                       className="absolute top-2 right-2 h-6 w-6 cursor-pointer"
                       onClick={() => removeFile(file.id)}
-                      title="Remove image"
+                      title="Remove file"
                     >
                       <XIcon className="h-3 w-3" />
                     </Button>
@@ -168,7 +171,7 @@ export const ChatFiles = ({
         ref={fileInputRef}
         type="file"
         multiple
-        accept="image/*"
+        accept={FILE_UPLOAD_ACCEPT}
         onChange={handleFileSelect}
         className="hidden"
       />

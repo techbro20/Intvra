@@ -6,6 +6,7 @@ import { OverlayDemo } from "@/components/OverlayDemo";
 import { Pricing } from "@/components/Pricing";
 import { WaitlistForm } from "@/components/WaitlistForm";
 import { getLatestRelease } from "@/lib/release";
+import { getPublicStats } from "@/lib/stats";
 import { site } from "@/lib/site";
 
 const steps = [
@@ -112,6 +113,14 @@ const faqs = [
     a: "Open the Guide (ai.intvra.com/guide) for every icon on the command bar and answer panel, plus default shortcuts. In short: turn on headphones to listen, type or use voice to ask manually, and read answers in the floating response panel.",
   },
   {
+    q: "Windows shows a warning when I install. Is that normal?",
+    a: "It can be. Windows SmartScreen sometimes flags newer apps it hasn't seen many installs of yet. If you downloaded Ai.Intvra from this site, choose 'More info' and then 'Run anyway' to continue installing. If anything looks different from that, stop and email support@intvra.com before running it.",
+  },
+  {
+    q: "What if it doesn't work for me?",
+    a: "Start with the 40 free credits — no card required — and try it on a practice call before you pay anything. Plans never auto-charge, so you're never billed again unless you choose to top up or renew. If you paid and something isn't working, email support@intvra.com and we'll help you sort it out.",
+  },
+  {
     q: "I found a bug. How do I get help?",
     a: "Use the contact form on our Contact page or email support@intvra.com. Tell us what you were doing, what you expected, and what happened, and we'll get back to you by email.",
   },
@@ -128,7 +137,7 @@ function SectionHeading({ eyebrow, title, sub }: { eyebrow: string; title: strin
 }
 
 export default async function Home() {
-  const release = await getLatestRelease();
+  const [release, stats] = await Promise.all([getLatestRelease(), getPublicStats()]);
 
   return (
     <>
@@ -140,21 +149,21 @@ export default async function Home() {
           <div className="grid-bg pointer-events-none absolute inset-0" />
           <div className="pointer-events-none absolute -top-40 left-1/2 h-[500px] w-[900px] -translate-x-1/2 rounded-full bg-electric/25 blur-[120px]" />
 
-          <div className="relative mx-auto grid max-w-6xl items-center gap-12 px-5 pb-20 pt-16 lg:grid-cols-[1.1fr_1fr] lg:pt-24">
+          <div className="relative mx-auto grid max-w-6xl items-center gap-10 px-5 pb-14 pt-10 lg:grid-cols-[1.1fr_1fr] lg:pt-14">
             <div className="text-center sm:text-left">
               <span className="inline-flex items-center gap-2 rounded-full border border-cyan/25 bg-panel/70 px-3 py-1 text-xs font-medium text-cyan">
                 <span className="h-1.5 w-1.5 rounded-full bg-cyan" />
-                {release.version ? `New: ${release.version} for Windows` : "Now available for Windows"}
+                40 free credits · No card required
               </span>
-              <h1 className="mt-6 font-display text-4xl font-bold leading-[1.1] tracking-tight sm:text-5xl lg:text-6xl">
+              <h1 className="mt-5 font-display text-4xl font-bold leading-[1.1] tracking-tight sm:text-5xl">
                 Walk into your next interview <span className="text-gradient">ready</span>.
               </h1>
-              <p className="mt-6 max-w-xl text-lg text-muted">
+              <p className="mt-5 max-w-xl text-lg text-muted">
                 Ai.Intvra is the affordable AI interview copilot for students, developers, and remote-job
                 seekers. It listens to the question and streams a ready-to-say answer in your voice —
                 hands-free, in real time, in a private overlay on Windows.
               </p>
-              <div className="mt-8 flex flex-col items-center gap-4 sm:flex-row sm:items-start">
+              <div className="mt-7 flex flex-col items-center gap-4 sm:flex-row sm:items-start">
                 <DownloadButton release={release} />
                 <a
                   href="#demo"
@@ -168,16 +177,31 @@ export default async function Home() {
                 </a>
               </div>
               <p className="mt-6 text-sm text-muted">
-                <span className="text-text">40 free credits</span> on sign-up — roughly 2–4 typical interviews ·
-                No card required · Set up in under a minute
+                Roughly <span className="text-text">2–4 typical interviews</span> on sign-up · Set up in under a
+                minute
               </p>
               <p className="mt-3 text-sm text-muted">
                 Then top up for <span className="text-text">$5</span> only when you need it, or go Pro for{" "}
                 <span className="text-text">$15/month</span>. No auto-charge.
               </p>
+              {stats && (
+                <p className="mt-5 text-sm text-muted">
+                  <span className="font-semibold text-text">{stats.users.toLocaleString()}</span> job seekers
+                  already using Ai.Intvra
+                  {stats.answers > 0 && (
+                    <>
+                      {" "}· <span className="font-semibold text-text">{stats.answers.toLocaleString()}</span> answers
+                      generated
+                    </>
+                  )}
+                </p>
+              )}
+              <p className="mt-3 text-xs font-medium uppercase tracking-[0.14em] text-muted">
+                Works with Zoom · Microsoft Teams · Google Meet · Slack
+              </p>
             </div>
 
-            <div className="relative mx-auto w-full max-w-md">
+            <div className="relative mx-auto w-full max-w-sm">
               <div className="absolute inset-6 -z-10 rounded-full bg-cyan/20 blur-3xl" />
               <Image
                 src="/robot.webp"

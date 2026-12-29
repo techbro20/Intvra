@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { config, cryptoEnabled, emailDevMode, googleEnabled, paystackEnabled } from "./config.js";
-import "./db.js";
+import { db } from "./db.js";
 import { auth } from "./auth.js";
 import { api } from "./api.js";
 import { pay, paystackWebhook } from "./pay.js";
@@ -14,6 +14,18 @@ const app = new Hono();
 
 app.get("/", (c) => c.redirect(config.siteUrl, 302));
 app.get("/health", (c) => c.json({ ok: true }));
+// Public aggregate counts for the landing page's live social-proof line.
+// Counts only — no emails or per-user data.
+app.get("/stats", (c) => {
+  const users = db
+    .prepare("SELECT COUNT(*) AS n FROM users WHERE is_admin = 0 AND disabled = 0")
+    .get().n;
+  const answers = db
+    .prepare("SELECT COUNT(*) AS n FROM usage_events WHERE kind = 'answer' AND status = 'ok'")
+    .get().n;
+  c.header("Cache-Control", "public, max-age=300");
+  return c.json({ users, answers });
+});
 app.get("/.well-known/apple-developer-merchantid-domain-association", (c) => {
   if (!fs.existsSync(APPLE_PAY_FILE)) return c.text("Not found", 404);
   return c.body(fs.readFileSync(APPLE_PAY_FILE), 200, { "Content-Type": "text/plain" });

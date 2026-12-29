@@ -18,6 +18,7 @@ import {
   SendIcon,
   Check,
   Loader2,
+  PaperclipIcon,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import moment from "moment";
@@ -198,6 +199,25 @@ const View = () => {
                     >
                       <Markdown>{message.content}</Markdown>
                     </Card>
+                    {message.attachedFiles?.length ? (
+                      <div className="flex flex-wrap gap-1">
+                        {message.attachedFiles.map((file: any) => (
+                          <Badge
+                            key={file.id}
+                            variant="outline"
+                            className="flex items-center gap-1 text-[10px] lg:text-xs"
+                            title={
+                              file.extractionNote
+                                ? `${file.extractionNote} · stays in context for follow-ups`
+                                : file.name
+                            }
+                          >
+                            <PaperclipIcon className="size-3" />
+                            {file.name}
+                          </Badge>
+                        ))}
+                      </div>
+                    ) : null}
                     <Badge
                       variant="outline"
                       className={`text-[10px] lg:text-xs bg-transparent border-none ${
@@ -255,7 +275,7 @@ const View = () => {
                     isLoading={completion.isLoading}
                     isFilesPopoverOpen={completion.isFilesPopoverOpen}
                     setIsFilesPopoverOpen={completion.setIsFilesPopoverOpen}
-                    disabled={!supportsImages}
+                    disabled={false}
                   />
                   <ChatAudio
                     micOpen={completion.micOpen}

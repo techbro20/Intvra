@@ -2,6 +2,13 @@ import { useState, useCallback, useRef, useEffect } from "react";
 import { useWindowResize } from "./useWindow";
 import { useGlobalShortcuts } from "@/hooks";
 import { MAX_FILES } from "@/config";
+import {
+  buildModelHistory,
+  extractFileText,
+  isImageFile,
+  isSupportedUpload,
+  withAttachedFileContext,
+} from "@/lib/file-extract";
 import { useApp } from "@/contexts";
 import {
   fetchAIResponse,
@@ -35,6 +42,10 @@ interface AttachedFile {
   type: string;
   base64: string;
   size: number;
+  /** Extracted document text (PDF/DOCX/CSV/ZIP/...); re-injected into
+      model history on follow-ups so the file stays in context. */
+  extractedText?: string;
+  extractionNote?: string;
 }
 
 interface ChatMessage {
@@ -155,21 +166,51 @@ export const useCompletion = () => {
 
   const addFile = useCallback(async (file: File) => {
     try {
-      const base64 = await fileToBase64(file);
-      const attachedFile: AttachedFile = {
-        id: Date.now().toString(),
-        name: file.name,
-        type: file.type,
-        base64,
-        size: file.size,
-      };
+      if (!isSupportedUpload(file)) {
+        throw new Error(
+          `".${file.name.split(".").pop() || "?"}" files aren't supported yet. Supported: images, PDF, DOCX, XLSX, PPTX, CSV/TSV, ZIP, and text/code files.`
+        );
+      }
+      // Images go to the model as images. Documents are extracted to text
+      // once here; the text is stored on the message and re-injected into
+      // the model history on every follow-up, so context is never lost.
+      const attachedFile: AttachedFile = isImageFile(file)
+        ? {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            name: file.name,
+            type: file.type,
+            base64: await fileToBase64(file),
+            size: file.size,
+          }
+        : await extractFileText(file).then((extracted) => ({
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            name: file.name,
+            type: file.type,
+            // Extracted text is the payload; don't bloat the DB with the
+            // original binary as base64.
+            base64: "",
+            size: file.size,
+            extractedText: extracted.text,
+            extractionNote: extracted.note,
+          }));
 
       setState((prev) => ({
         ...prev,
-        attachedFiles: [...prev.attachedFiles, attachedFile],
+        error: null,
+        notice: attachedFile.extractedText
+          ? `${file.name} attached (${attachedFile.extractionNote}). It stays in context for follow-up questions in this chat.`
+          : prev.notice,
+        attachedFiles: [...prev.attachedFiles, attachedFile].slice(0, MAX_FILES),
       }));
     } catch (error) {
       console.error("Failed to process file:", error);
+      setState((prev) => ({
+        ...prev,
+        error:
+          error instanceof Error
+            ? error.message
+            : `Could not read "${file.name}".`,
+      }));
     }
   }, []);
 
@@ -195,10 +236,15 @@ export const useCompletion = () => {
       transientOcrContexts: ScreenshotTextContext[] = [],
       transientNotice: string | null = null
     ) => {
-      const input = speechText || state.input;
       const activeFiles = transientFiles.length
         ? transientFiles
         : state.attachedFiles;
+      const input =
+        speechText ||
+        state.input ||
+        (activeFiles.length
+          ? "Analyze the attached file(s) and summarize the key points."
+          : "");
       const activeOcrContexts = transientOcrContexts.length
         ? transientOcrContexts
         : state.ocrContexts;
@@ -232,10 +278,7 @@ export const useCompletion = () => {
 
         try {
           // Prepare message history for the AI
-          const messageHistory = state.conversationHistory.map((msg) => ({
-            role: msg.role,
-            content: msg.content,
-          }));
+          const messageHistory = buildModelHistory(state.conversationHistory);
 
           // New images win. With no new image or screen-text context, resend
           // the pinned image so follow-ups keep visual context instead of
@@ -250,9 +293,12 @@ export const useCompletion = () => {
           const imagesBase64 = (
             newImageFiles.length ? newImageFiles : usingPinnedContext ? state.contextImages : []
           ).map((file) => file.base64);
-          const userMessageForModel = usingPinnedContext
-            ? `${inputWithOcr}\n\n[Context: the attached image is the same image from earlier in this conversation. Use it to answer this follow-up.]`
-            : inputWithOcr;
+          const userMessageForModel = withAttachedFileContext(
+            usingPinnedContext
+              ? `${inputWithOcr}\n\n[Context: the attached image is the same image from earlier in this conversation. Use it to answer this follow-up.]`
+              : inputWithOcr,
+            activeFiles
+          );
           let imageOcrText = "";
 
           let fullResponse = "";
@@ -363,7 +409,7 @@ export const useCompletion = () => {
             await saveCurrentConversation(
               savedUserMessage,
               fullResponse,
-              newImageFiles.length ? activeFiles : []
+              activeFiles.length ? activeFiles : []
             );
             setState((prev) => ({
               ...prev,
@@ -679,10 +725,7 @@ export const useCompletion = () => {
         responseRoute: null,
       }));
 
-      const messageHistory = state.conversationHistory.map((msg) => ({
-        role: msg.role,
-        content: msg.content,
-      }));
+      const messageHistory = buildModelHistory(state.conversationHistory);
 
       let fullResponse = "";
       try {
@@ -855,16 +898,16 @@ export const useCompletion = () => {
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
-    const MAX_FILES = 6;
-
-    files.forEach((file) => {
-      if (
-        file.type.startsWith("image/") &&
-        state.attachedFiles.length < MAX_FILES
-      ) {
-        addFile(file);
-      }
+    const remaining = Math.max(0, MAX_FILES - state.attachedFiles.length);
+    files.slice(0, remaining).forEach((file) => {
+      void addFile(file);
     });
+    if (files.length > remaining) {
+      setState((prev) => ({
+        ...prev,
+        error: `You can only upload ${MAX_FILES} files`,
+      }));
+    }
 
     // Reset input so same file can be selected again
     e.target.value = "";
@@ -945,10 +988,7 @@ export const useCompletion = () => {
             }));
 
             // Prepare message history for the AI
-            const messageHistory = state.conversationHistory.map((msg) => ({
-              role: msg.role,
-              content: msg.content,
-            }));
+            const messageHistory = buildModelHistory(state.conversationHistory);
 
             let fullResponse = "";
 
@@ -1138,7 +1178,7 @@ export const useCompletion = () => {
   const handleKeyPress = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (!state.isLoading && state.input.trim()) {
+      if (!state.isLoading && (state.input.trim() || state.attachedFiles.length > 0)) {
         submit();
       }
     }
@@ -1150,19 +1190,19 @@ export const useCompletion = () => {
       const items = e.clipboardData?.items;
       if (!items) return;
 
-      const hasImages = Array.from(items).some((item) =>
-        item.type.startsWith("image/")
+      const hasFiles = Array.from(items).some(
+        (item) => item.kind === "file"
       );
 
-      // If we have images, prevent default text pasting and process images
-      if (hasImages) {
+      // If we have files, prevent default text pasting and attach them
+      if (hasFiles) {
         e.preventDefault();
 
         const processedFiles: File[] = [];
 
         Array.from(items).forEach((item) => {
           if (
-            item.type.startsWith("image/") &&
+            item.kind === "file" &&
             state.attachedFiles.length + processedFiles.length < MAX_FILES
           ) {
             const file = item.getAsFile();

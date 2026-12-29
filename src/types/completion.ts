@@ -5,6 +5,10 @@ export interface AttachedFile {
   type: string;
   base64: string;
   size: number;
+  /** Extracted document text (PDF/DOCX/CSV/ZIP/...); re-injected into
+      model history on follow-ups so the file stays in context. */
+  extractedText?: string;
+  extractionNote?: string;
 }
 
 export interface ChatMessage {
