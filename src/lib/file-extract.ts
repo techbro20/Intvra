@@ -366,7 +366,7 @@ const latin1 = (bytes: Uint8Array) => {
   return out;
 };
 
-function parseToUnicodeCMaps(streams: string[]): Map<number, string> {
+function parseToUnicodeCMap(stream: string): Map<number, string> {
   const map = new Map<number, string>();
   const hexToText = (hex: string) => {
     let text = "";
@@ -375,8 +375,8 @@ function parseToUnicodeCMaps(streams: string[]): Map<number, string> {
     }
     return text;
   };
-  for (const stream of streams) {
-    if (!stream.includes("beginbf")) continue;
+  {
+    if (!stream.includes("beginbf")) return map;
     for (const match of stream.matchAll(
       /<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g
     )) {
@@ -399,6 +399,16 @@ function parseToUnicodeCMaps(streams: string[]): Map<number, string> {
     }
   }
   return map;
+}
+
+function parseToUnicodeCMaps(streams: string[]): Map<number, string> {
+  const merged = new Map<number, string>();
+  for (const stream of streams) {
+    for (const [code, text] of parseToUnicodeCMap(stream)) {
+      if (!merged.has(code)) merged.set(code, text);
+    }
+  }
+  return merged;
 }
 
 function decodePdfString(raw: string, cmap: Map<number, string>): string {
@@ -438,8 +448,11 @@ function decodePdfString(raw: string, cmap: Map<number, string>): string {
 
 function extractPdfContentText(
   content: string,
-  cmap: Map<number, string>
+  cmap: Map<number, string>,
+  fontCmaps: Map<string, Map<number, string>> = new Map()
 ): string {
+  let currentCmap = cmap;
+  let lastName = "";
   let out = "";
   let i = 0;
   const readLiteral = (start: number): [string, number] => {
@@ -490,7 +503,7 @@ function extractPdfContentText(
     const char = content[i];
     if (char === "(") {
       const [value, next] = readLiteral(i);
-      pending.push(decodePdfString(value, cmap));
+      pending.push(decodePdfString(value, currentCmap));
       i = next;
     } else if (char === "<" && content[i + 1] !== "<") {
       const end = content.indexOf(">", i);
@@ -500,7 +513,7 @@ function extractPdfContentText(
       for (let p = 0; p + 2 <= hex.length; p += 2) {
         raw += String.fromCharCode(parseInt(hex.slice(p, p + 2), 16));
       }
-      pending.push(decodePdfString(raw, cmap));
+      pending.push(decodePdfString(raw, currentCmap));
       i = end + 1;
     } else if (/[-0-9.]/.test(char)) {
       let number = "";
@@ -512,6 +525,14 @@ function extractPdfContentText(
       if (Number(number) < -120 && pending.length) {
         pending[pending.length - 1] += " ";
       }
+    } else if (char === "/") {
+      let name = "";
+      i += 1;
+      while (i < content.length && /[A-Za-z0-9]/.test(content[i])) {
+        name += content[i];
+        i += 1;
+      }
+      lastName = name;
     } else if (/[A-Za-z'"*]/.test(char)) {
       let word = "";
       while (i < content.length && /[A-Za-z0-9'"*]/.test(content[i])) {
@@ -527,6 +548,9 @@ function extractPdfContentText(
         pending.length = 0;
       } else if (word === "BT") {
         pending.length = 0;
+      } else if (word === "Tf") {
+        const fontCmap = fontCmaps.get(lastName);
+        if (fontCmap) currentCmap = fontCmap;
       }
     } else {
       i += 1;
@@ -535,51 +559,334 @@ function extractPdfContentText(
   return out;
 }
 
+
+/* Scanned-PDF OCR fallback: extract embedded page images and read them
+   with the app's existing on-device OCR (ocr_extract_text). */
+const OCR_MAX_IMAGES = 30;
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+const CRC_TABLE = (() => {
+  const table = new Int32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c;
+  }
+  return table;
+})();
+
+function crc32(bytes: Uint8Array): number {
+  let crc = -1;
+  for (let i = 0; i < bytes.length; i += 1) {
+    crc = (crc >>> 8) ^ CRC_TABLE[(crc ^ bytes[i]) & 0xff];
+  }
+  return (crc ^ -1) >>> 0;
+}
+
+async function encodePng(
+  width: number,
+  height: number,
+  rgba: Uint8Array
+): Promise<Uint8Array> {
+  const raw = new Uint8Array(height * (1 + width * 4));
+  for (let y = 0; y < height; y += 1) {
+    raw[y * (1 + width * 4)] = 0;
+    raw.set(rgba.subarray(y * width * 4, (y + 1) * width * 4), y * (1 + width * 4) + 1);
+  }
+  const compressed = new Uint8Array(
+    await new Response(
+      new Blob([raw as BlobPart]).stream().pipeThrough(
+        new CompressionStream("deflate")
+      )
+    ).arrayBuffer()
+  );
+  const chunk = (type: string, data: Uint8Array) => {
+    const out = new Uint8Array(12 + data.length);
+    const view = new DataView(out.buffer);
+    view.setUint32(0, data.length);
+    out.set(new TextEncoder().encode(type), 4);
+    out.set(data, 8);
+    view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+    return out;
+  };
+  const ihdr = new Uint8Array(13);
+  const ihdrView = new DataView(ihdr.buffer);
+  ihdrView.setUint32(0, width);
+  ihdrView.setUint32(4, height);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  const parts = [
+    new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", compressed),
+    chunk("IEND", new Uint8Array(0)),
+  ];
+  const png = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    png.set(part, offset);
+    offset += part.length;
+  }
+  return png;
+}
+
+interface PdfImageStream {
+  dict: string;
+  raw: Uint8Array;
+  inflated?: Uint8Array;
+}
+
+async function pdfImageToBase64(image: PdfImageStream): Promise<string | null> {
+  const dict = image.dict;
+  const width = Number(dict.match(/\/Width\s+(\d+)/)?.[1] || 0);
+  const height = Number(dict.match(/\/Height\s+(\d+)/)?.[1] || 0);
+  if (width < 400 || height < 200) return null; // logos/icons, not pages
+  if (/DCTDecode/.test(dict)) return bytesToBase64(image.raw); // JPEG as-is
+  if (!/FlateDecode/.test(dict) || !image.inflated) return null;
+
+  const bits = Number(dict.match(/\/BitsPerComponent\s+(\d+)/)?.[1] || 8);
+  const isGray = /DeviceGray/.test(dict);
+  const isCmyk = /DeviceCMYK/.test(dict);
+  const components = isGray ? 1 : isCmyk ? 4 : 3;
+  if (bits !== 8 && bits !== 1) return null;
+
+  let pixels = image.inflated;
+  const predictor = Number(dict.match(/\/Predictor\s+(\d+)/)?.[1] || 1);
+  const rowBytes = Math.ceil((width * components * bits) / 8);
+  if (predictor >= 10) {
+    // PNG row filters, one filter byte per row.
+    const bpp = Math.max(1, Math.ceil((components * bits) / 8));
+    const out = new Uint8Array(rowBytes * height);
+    for (let y = 0; y < height; y += 1) {
+      const filter = pixels[y * (rowBytes + 1)];
+      const row = pixels.subarray(y * (rowBytes + 1) + 1, (y + 1) * (rowBytes + 1));
+      const prev = y > 0 ? out.subarray((y - 1) * rowBytes, y * rowBytes) : null;
+      const target = out.subarray(y * rowBytes, (y + 1) * rowBytes);
+      for (let x = 0; x < rowBytes; x += 1) {
+        const left = x >= bpp ? target[x - bpp] : 0;
+        const up = prev ? prev[x] : 0;
+        const upLeft = prev && x >= bpp ? prev[x - bpp] : 0;
+        let value = row[x] || 0;
+        if (filter === 1) value += left;
+        else if (filter === 2) value += up;
+        else if (filter === 3) value += Math.floor((left + up) / 2);
+        else if (filter === 4) {
+          const p = left + up - upLeft;
+          const pa = Math.abs(p - left);
+          const pb = Math.abs(p - up);
+          const pc = Math.abs(p - upLeft);
+          value += pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
+        }
+        target[x] = value & 0xff;
+      }
+    }
+    pixels = out;
+  } else if (predictor === 2 && bits === 8) {
+    const out = new Uint8Array(pixels);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = components; x < rowBytes; x += 1) {
+        out[y * rowBytes + x] =
+          (out[y * rowBytes + x] + out[y * rowBytes + x - components]) & 0xff;
+      }
+    }
+    pixels = out;
+  }
+  if (pixels.length < rowBytes * height) return null;
+
+  const rgba = new Uint8Array(width * height * 4);
+  for (let i = 0; i < width * height; i += 1) {
+    let r = 255, g = 255, b = 255;
+    if (bits === 1) {
+      const byte = pixels[Math.floor(i / 8)] || 0;
+      const bit = (byte >> (7 - (i % 8))) & 1;
+      r = g = b = bit ? 0 : 255;
+    } else if (isGray) {
+      r = g = b = pixels[i] ?? 255;
+    } else if (isCmyk) {
+      const c = pixels[i * 4] ?? 0, m = pixels[i * 4 + 1] ?? 0;
+      const yv = pixels[i * 4 + 2] ?? 0, k = pixels[i * 4 + 3] ?? 0;
+      r = 255 - Math.min(255, c + k);
+      g = 255 - Math.min(255, m + k);
+      b = 255 - Math.min(255, yv + k);
+    } else {
+      r = pixels[i * 3] ?? 255;
+      g = pixels[i * 3 + 1] ?? 255;
+      b = pixels[i * 3 + 2] ?? 255;
+    }
+    rgba[i * 4] = r;
+    rgba[i * 4 + 1] = g;
+    rgba[i * 4 + 2] = b;
+    rgba[i * 4 + 3] = 255;
+  }
+  return bytesToBase64(await encodePng(width, height, rgba));
+}
+
+async function ocrPdfImages(images: PdfImageStream[]): Promise<ExtractedFileText | null> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const pageTexts: string[] = [];
+  let attempted = 0;
+  for (const image of images) {
+    if (attempted >= OCR_MAX_IMAGES) break;
+    const imageBase64 = await pdfImageToBase64(image).catch(() => null);
+    if (!imageBase64) continue;
+    attempted += 1;
+    try {
+      const result = await invoke<{ text?: string }>("ocr_extract_text", {
+        imageBase64,
+        language: "eng",
+        preprocess: true,
+      });
+      const text = normalizeText(result?.text || "");
+      if (text) pageTexts.push(text);
+    } catch {
+      /* OCR unavailable for this image: keep going */
+    }
+  }
+  if (!pageTexts.length) return null;
+  const suffix = images.length > attempted ? ` · first ${attempted} page image(s)` : "";
+  return capText(
+    pageTexts.join("\n\n"),
+    `PDF · scanned, OCR read ${pageTexts.length} page(s)${suffix}`
+  );
+}
+
 async function extractPdf(bytes: Uint8Array): Promise<ExtractedFileText> {
   const source = latin1(bytes);
   if (!source.startsWith("%PDF")) throw new Error("Not a valid PDF file.");
 
-  const streams: string[] = [];
+  interface PdfStream { dict: string; text: string; obj: number }
+  const streams: PdfStream[] = [];
+  const imageStreams: PdfImageStream[] = [];
   const streamPattern = /stream\r?\n/g;
   let match: RegExpExecArray | null;
   while ((match = streamPattern.exec(source))) {
     const start = match.index + match[0].length;
     const end = source.indexOf("endstream", start);
     if (end < 0) break;
-    const dictionary = source.slice(Math.max(0, match.index - 1024), match.index);
+    const dictionary = source.slice(Math.max(0, match.index - 2048), match.index);
+    const objMatch = [...dictionary.matchAll(/(\d+)\s+0\s+obj/g)].pop();
     const raw = bytes.subarray(start, end);
-    // Trim the newline that precedes endstream.
     let trimmed = raw;
     if (trimmed[trimmed.length - 1] === 0x0a) trimmed = trimmed.subarray(0, -1);
     if (trimmed[trimmed.length - 1] === 0x0d) trimmed = trimmed.subarray(0, -1);
 
+    const isImage = /\/Subtype\s*\/Image/.test(dictionary);
     if (/FlateDecode/.test(dictionary)) {
       try {
-        streams.push(latin1(await inflate(trimmed, "deflate")));
+        const inflated = await inflate(trimmed, "deflate");
+        streams.push({ dict: dictionary, text: latin1(inflated), obj: objMatch ? Number(objMatch[1]) : -1 });
+        if (isImage) imageStreams.push({ dict: dictionary, raw: trimmed, inflated });
       } catch {
         try {
-          streams.push(latin1(await inflate(trimmed, "deflate-raw")));
+          const inflated = await inflate(trimmed, "deflate-raw");
+          streams.push({ dict: dictionary, text: latin1(inflated), obj: objMatch ? Number(objMatch[1]) : -1 });
+          if (isImage) imageStreams.push({ dict: dictionary, raw: trimmed, inflated });
         } catch {
           /* encrypted or corrupt stream: skip it */
         }
       }
+    } else if (isImage) {
+      imageStreams.push({ dict: dictionary, raw: trimmed });
     } else if (!/Filter/.test(dictionary)) {
-      streams.push(latin1(trimmed));
+      streams.push({ dict: dictionary, text: latin1(trimmed), obj: objMatch ? Number(objMatch[1]) : -1 });
     }
     streamPattern.lastIndex = end + "endstream".length;
   }
 
-  const cmap = parseToUnicodeCMaps(streams);
+  const texts = streams.map((stream) => stream.text);
+  const cmap = parseToUnicodeCMaps(texts);
+
+  // Per-font ToUnicode maps: font object -> /ToUnicode stream, and
+  // resource name (/F12) -> font object. Font/resource dictionaries may
+  // live inside compressed object streams, so scan those too.
+  const cmapByObj = new Map<number, Map<number, string>>();
+  for (const stream of streams) {
+    if (stream.obj >= 0 && stream.text.includes("beginbf")) {
+      cmapByObj.set(stream.obj, parseToUnicodeCMap(stream.text));
+    }
+  }
+  const dictSources = [source, ...streams.filter((s2) => /ObjStm/.test(s2.dict)).map((s2) => s2.text)];
+  const fontObjCmap = new Map<number, Map<number, string>>();
+  for (const dictSource of dictSources) {
+    for (const objMatch of dictSource.matchAll(/(\d+)\s+0\s+obj([\s\S]*?)endobj/g)) {
+      const toUnicode = objMatch[2].match(/\/ToUnicode\s+(\d+)\s+0\s+R/);
+      if (toUnicode) {
+        const fontCmap = cmapByObj.get(Number(toUnicode[1]));
+        if (fontCmap) fontObjCmap.set(Number(objMatch[1]), fontCmap);
+      }
+    }
+  }
+  const simpleFontObjs = new Set<number>();
+  for (const dictSource of dictSources) {
+    for (const objMatch of dictSource.matchAll(/(\d+)\s+0\s+obj([\s\S]*?)endobj/g)) {
+      if (/\/BaseFont/.test(objMatch[2]) && !fontObjCmap.has(Number(objMatch[1]))) {
+        simpleFontObjs.add(Number(objMatch[1]));
+      }
+    }
+  }
+  const fontCmaps = new Map<string, Map<number, string>>();
+  for (const dictSource of dictSources) {
+    for (const ref of dictSource.matchAll(/\/([A-Za-z][A-Za-z0-9]*)\s+(\d+)\s+0\s+R/g)) {
+      const fontCmap = fontObjCmap.get(Number(ref[2]));
+      if (fontCmap && !fontCmaps.has(ref[1])) fontCmaps.set(ref[1], fontCmap);
+      else if (simpleFontObjs.has(Number(ref[2])) && !fontCmaps.has(ref[1])) {
+        fontCmaps.set(ref[1], new Map());
+      }
+    }
+  }
+
+  // Resource names are per-page: map each content stream to its page's fonts.
+  const contentFontCmaps = new Map<number, Map<string, Map<number, string>>>();
+  for (const dictSource of dictSources) {
+    for (const objMatch of dictSource.matchAll(/(\d+)\s+0\s+obj([\s\S]*?)endobj/g)) {
+      const body = objMatch[2];
+      const contents = body.match(/\/Contents\s+(\d+)\s+0\s+R/);
+      if (!contents) continue;
+      const pageFonts = new Map<string, Map<number, string>>();
+      for (const ref of body.matchAll(/\/([A-Za-z][A-Za-z0-9]*)\s+(\d+)\s+0\s+R/g)) {
+        const fontCmap = fontObjCmap.get(Number(ref[2]));
+        if (fontCmap) pageFonts.set(ref[1], fontCmap);
+        else if (simpleFontObjs.has(Number(ref[2]))) pageFonts.set(ref[1], new Map());
+      }
+      if (pageFonts.size) contentFontCmaps.set(Number(contents[1]), pageFonts);
+    }
+  }
+
   const pages = streams
-    .filter((stream) => /\bBT\b/.test(stream) && /(Tj|TJ)/.test(stream))
-    .map((stream) => normalizeText(extractPdfContentText(stream, cmap)))
+    .filter((stream) =>
+      !/FontFile|Length1|ObjStm|\/Type\s*\/XRef|\/Subtype\s*\/Image|\/Type\s*\/Metadata/.test(stream.dict) &&
+      /\bBT\b/.test(stream.text) && /(Tj|TJ)/.test(stream.text))
+    .map((stream) => {
+      // Form XObjects carry their own /Resources in the stream dictionary.
+      let streamFonts = contentFontCmaps.get(stream.obj);
+      if (!streamFonts) {
+        streamFonts = new Map();
+        for (const ref of stream.dict.matchAll(/\/([A-Za-z][A-Za-z0-9]*)\s+(\d+)\s+0\s+R/g)) {
+          const fontCmap = fontObjCmap.get(Number(ref[2]));
+          if (fontCmap) streamFonts.set(ref[1], fontCmap);
+          else if (simpleFontObjs.has(Number(ref[2]))) streamFonts.set(ref[1], new Map());
+        }
+        if (!streamFonts.size) streamFonts = fontCmaps;
+      }
+      return normalizeText(extractPdfContentText(stream.text, cmap, streamFonts));
+    })
     .filter((text) => text.length > 0);
 
   const text = pages.join("\n\n");
   const printable = text.replace(/[^\x20-\x7e\n\t]/g, "").length;
   if (text.length < 20 || printable / Math.max(1, text.length) < 0.7) {
+    const ocr = await ocrPdfImages(imageStreams).catch(() => null);
+    if (ocr) return ocr;
     throw new Error(
-      "No readable text found in this PDF. It may be a scanned/image-only PDF — screenshot the pages or convert it to text first."
+      "No readable text found in this PDF, and OCR could not read its page images either. It may be password-protected or use an unsupported image format."
     );
   }
   return capText(text, `PDF · ${pages.length} text section(s)`);
