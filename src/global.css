@@ -707,6 +707,22 @@
     pointer-events: auto;
   }
 
+  .phantom-update-banner-dashboard {
+    justify-content: space-between;
+    flex-wrap: wrap;
+    width: 100%;
+    margin-top: 2.5rem;
+    border-radius: 0.8rem;
+    padding: 0.7rem 0.85rem 0.7rem 1rem;
+    font-size: 0.82rem;
+    line-height: 1.35;
+  }
+
+  .phantom-update-banner-dashboard .phantom-update-banner-action {
+    padding: 0.45rem 0.75rem;
+    font-size: 0.78rem;
+  }
+
   .phantom-update-banner-action {
     display: inline-flex;
     align-items: center;

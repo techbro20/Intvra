@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { Outlet } from "react-router-dom";
 import { ErrorBoundary } from "react-error-boundary";
 import { ErrorLayout } from "./ErrorLayout";
+import { Updater } from "@/components/updater";
 
 export const DashboardLayout = () => {
   return (
@@ -26,6 +27,7 @@ export const DashboardLayout = () => {
         <Sidebar />
         {/* Main Content */}
         <main className="phantom-main">
+          <Updater placement="dashboard" />
           <Suspense fallback={null}>
             <Outlet />
           </Suspense>

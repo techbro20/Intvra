@@ -79,7 +79,7 @@ export const AppUpdates = ({ className }: AppUpdatesProps) => {
     <div id="app-updates" className={`phantom-setting-panel space-y-2 ${className ?? ""}`}>
       <Header
         title="App Updates"
-        description="Ai.Intvra checks GitHub Releases for new versions after launch and every 6 hours"
+        description="Ai.Intvra checks for updates automatically in the background"
         isMainTitle
       />
       <div className="flex items-center justify-between gap-4">

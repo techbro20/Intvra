@@ -14,7 +14,11 @@ import {
  * Background check errors never surface here; only manual-check errors do
  * (and those live in Settings, not the overlay).
  */
-export const Updater = () => {
+export const Updater = ({
+  placement = "overlay",
+}: {
+  placement?: "overlay" | "dashboard";
+}) => {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(
     null
@@ -49,7 +53,10 @@ export const Updater = () => {
   }
 
   return (
-    <div className="phantom-update-banner" role="status">
+    <div
+      className={`phantom-update-banner${placement === "dashboard" ? " phantom-update-banner-dashboard" : ""}`}
+      role="status"
+    >
       <span className="phantom-update-banner-text">
         {state === "available" && `Update ${version ?? ""} available`}
         {state === "downloading" &&
