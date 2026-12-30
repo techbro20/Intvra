@@ -50,7 +50,7 @@ export const Files = ({
             title="Attach image, PDF, DOCX, CSV, ZIP or text file"
           >
             <PaperclipIcon className="h-4 w-4" />
-            {labelsEnabled ? <span className="phantom-command-label">File</span> : null}
+            {labelsEnabled ? <span className="phantom-command-label">Attach</span> : null}
           </Button>
         </PopoverTrigger>
 
