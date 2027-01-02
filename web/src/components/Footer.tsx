@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { seoPages } from "@/lib/seo";
 import { site } from "@/lib/site";
 import { Logo } from "./Logo";
 
@@ -10,13 +11,19 @@ export function Footer() {
           <Logo size={32} />
           <p className="mt-3 text-sm text-muted">{site.tagline}. Made for Windows.</p>
         </div>
-        <div className="grid grid-cols-2 gap-10 text-sm sm:grid-cols-3">
+        <div className="grid grid-cols-2 gap-10 text-sm sm:grid-cols-4">
           <div className="flex flex-col gap-2">
             <span className="font-display font-semibold">Product</span>
             <Link href="/#features" className="text-muted hover:text-text">Features</Link>
             <Link href="/guide" className="text-muted hover:text-text">Guide</Link>
             <Link href="/#pricing" className="text-muted hover:text-text">Pricing</Link>
             <Link href="/#faq" className="text-muted hover:text-text">FAQ</Link>
+          </div>
+          <div className="flex flex-col gap-2">
+            <span className="font-display font-semibold">Resources</span>
+            {seoPages.map((p) => (
+              <Link key={p.path} href={p.path} className="text-muted hover:text-text">{p.label}</Link>
+            ))}
           </div>
           <div className="flex flex-col gap-2">
             <span className="font-display font-semibold">Legal</span>

@@ -3,11 +3,14 @@ import Link from "next/link";
 import { Footer } from "@/components/Footer";
 import { Navbar } from "@/components/Navbar";
 import { getLatestRelease } from "@/lib/release";
+import { seoPages } from "@/lib/seo";
+import { site } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "How to use the overlay",
   description:
     "Learn every Ai.Intvra overlay icon: listen to the interviewer, ask questions, capture the screen, and read live answers.",
+  alternates: { canonical: `${site.url}/guide` },
 };
 
 export const revalidate = 300;
@@ -324,6 +327,19 @@ export default async function GuidePage() {
             <li>If a Bluetooth headset goes quiet, pick its stereo output in Dashboard → Audio.</li>
             <li>Dashboard → Prompts lets you add your role, CV, and answer style.</li>
             <li>Low on credits? Upgrade from the app or the Pricing section on the site.</li>
+          </ul>
+        </section>
+
+        <section className="mt-14">
+          <h2 className="font-display text-xl font-semibold">Interview help by topic</h2>
+          <ul className="mt-4 space-y-2 text-muted">
+            {seoPages.map((p) => (
+              <li key={p.path}>
+                <Link href={p.path} className="text-cyan hover:underline">
+                  {p.label}
+                </Link>
+              </li>
+            ))}
           </ul>
         </section>
 

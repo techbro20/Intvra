@@ -1,11 +1,13 @@
 import Image from "next/image";
 import { DownloadButton } from "@/components/DownloadButton";
 import { Footer } from "@/components/Footer";
+import { LiveStats } from "@/components/LiveStats";
 import { Navbar } from "@/components/Navbar";
 import { OverlayDemo } from "@/components/OverlayDemo";
 import { Pricing } from "@/components/Pricing";
 import { WaitlistForm } from "@/components/WaitlistForm";
 import { getLatestRelease } from "@/lib/release";
+import { faqJsonLd, jsonLdScript, softwareJsonLd } from "@/lib/seo";
 import { getPublicStats } from "@/lib/stats";
 import { site } from "@/lib/site";
 
@@ -141,6 +143,14 @@ export default async function Home() {
 
   return (
     <>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: jsonLdScript(softwareJsonLd()) }}
+      />
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: jsonLdScript(faqJsonLd(faqs)) }}
+      />
       <Navbar downloadUrl={release.downloadUrl} />
 
       <main>
@@ -163,6 +173,7 @@ export default async function Home() {
                 seekers. It listens to the question and streams a ready-to-say answer in your voice —
                 hands-free, in real time, in a private overlay on Windows.
               </p>
+              <LiveStats initial={stats} />
               <div className="mt-7 flex flex-col items-center gap-4 sm:flex-row sm:items-start">
                 <DownloadButton release={release} />
                 <a
@@ -184,18 +195,6 @@ export default async function Home() {
                 Then top up for <span className="text-text">$5</span> only when you need it, or go Pro for{" "}
                 <span className="text-text">$15/month</span>. No auto-charge.
               </p>
-              {stats && (
-                <p className="mt-5 text-sm text-muted">
-                  <span className="font-semibold text-text">{stats.users.toLocaleString()}</span> job seekers
-                  already using Ai.Intvra
-                  {stats.answers > 0 && (
-                    <>
-                      {" "}· <span className="font-semibold text-text">{stats.answers.toLocaleString()}</span> answers
-                      generated
-                    </>
-                  )}
-                </p>
-              )}
               <p className="mt-3 text-xs font-medium uppercase tracking-[0.14em] text-muted">
                 Works with Zoom · Microsoft Teams · Google Meet · Slack
               </p>
