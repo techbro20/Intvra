@@ -8,8 +8,13 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   try {
     const res = await fetch(`${site.api}/stats`, {
-      headers: { Accept: "application/json" },
+      headers: {
+        Accept: "application/json",
+        // Cloudflare in front of the API challenges default server fetch agents.
+        "User-Agent": "Ai.Intvra web (ai.intvra.com) stats proxy",
+      },
       cache: "no-store",
+      signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) return NextResponse.json({ error: "stats unavailable" }, { status: 502 });
     const data = (await res.json()) as { users?: unknown; answers?: unknown };

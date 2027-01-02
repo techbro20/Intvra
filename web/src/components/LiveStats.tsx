@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { site } from "@/lib/site";
 import type { PublicStats } from "@/lib/stats";
 
 /**
@@ -15,8 +16,15 @@ export function LiveStats({ initial }: { initial: PublicStats | null }) {
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/stats", { headers: { Accept: "application/json" } })
-      .then((res) => (res.ok ? res.json() : null))
+    // Direct from the visitor's browser first (passes Cloudflare like any
+    // real visit); same-origin proxy as fallback.
+    fetch(`${site.api}/stats`, { headers: { Accept: "application/json" } })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("stats"))))
+      .catch(() =>
+        fetch("/api/stats", { headers: { Accept: "application/json" } }).then((res) =>
+          res.ok ? res.json() : null,
+        ),
+      )
       .then((data: Partial<PublicStats> | null) => {
         if (cancelled || !data) return;
         if (typeof data.users === "number" && data.users > 0 && typeof data.answers === "number") {
