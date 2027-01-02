@@ -15,7 +15,8 @@ const app = new Hono();
 app.get("/", (c) => c.redirect(config.siteUrl, 302));
 app.get("/health", (c) => c.json({ ok: true }));
 // Public aggregate counts for the landing page's live social-proof line.
-// Counts only — no emails or per-user data.
+// Counts only — no emails or per-user data. CORS open so the landing page
+// can fetch it directly from the visitor's browser.
 app.get("/stats", (c) => {
   const users = db
     .prepare("SELECT COUNT(*) AS n FROM users WHERE is_admin = 0 AND disabled = 0")
@@ -24,6 +25,7 @@ app.get("/stats", (c) => {
     .prepare("SELECT COUNT(*) AS n FROM usage_events WHERE kind = 'answer' AND status = 'ok'")
     .get().n;
   c.header("Cache-Control", "public, max-age=300");
+  c.header("Access-Control-Allow-Origin", "*");
   return c.json({ users, answers });
 });
 app.get("/.well-known/apple-developer-merchantid-domain-association", (c) => {
